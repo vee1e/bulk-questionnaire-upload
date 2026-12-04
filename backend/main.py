@@ -12,7 +12,7 @@ import asyncio
 from typing import List, Optional
 import time
 import os
-import pandas as pd
+from services.excel_reader import read_excel_sheets
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -326,8 +326,22 @@ async def update_form(request: Request, form_id: str, file: UploadFile = File(..
     try:
         parser = XLSFormParser()
 
-        # Validate before touching the database
-        validation_result = await parser.validate_file(file)
+        # Read workbook once, then validate before touching the database
+        try:
+            df_dict = read_excel_sheets(file.file)
+        except Exception as e:
+            logger.error(f"Error reading file for update {form_id}: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "Validation failed",
+                    "message": "Could not read or process the file.",
+                    "error_type": "VALIDATION_ERROR",
+                    "errors": [{"type": "file_error", "message": "Unable to read file. It may be corrupted or not a valid Excel file.", "location": "file"}],
+                    "warnings": [],
+                },
+            )
+        validation_result = parser.validate_sheets(df_dict)
         if not validation_result["valid"]:
             raise HTTPException(
                 status_code=400,
@@ -339,9 +353,6 @@ async def update_form(request: Request, form_id: str, file: UploadFile = File(..
                     "warnings": validation_result.get("warnings", []),
                 },
             )
-
-        # validate_file seeks back to 0 in its finally block; re-read for parsing
-        df_dict = pd.read_excel(file.file, sheet_name=None)
         form_metadata = parser._parse_form_metadata(df_dict["Forms"])
         questions_data = parser._parse_questions_data(df_dict["Questions Info"])
         options_data = parser._parse_options_data(df_dict["Answer Options"])

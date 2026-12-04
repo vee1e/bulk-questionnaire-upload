@@ -1,4 +1,4 @@
-import pandas as pd
+from services.excel_reader import Sheet, is_na, read_excel_sheets
 from typing import Dict, List, Any
 import logging
 import time
@@ -35,90 +35,92 @@ class XLSFormValidator:
 
     VALID_LANGUAGES = ['en', 'fr', 'es', 'de', 'it', 'pt', 'ar', 'zh', 'ja', 'ko', 'hi', 'ru']
 
-    async def validate_file(self, file) -> Dict[str, Any]:
+    def validate_sheets(self, df_dict: Dict[str, Sheet]) -> Dict[str, Any]:
         start_validation = time.time()
-        try:
-            df_dict = pd.read_excel(file.file, sheet_name=None)
+        sheets_validation = []
+        form_metadata = {}
+        questions_count = 0
+        options_count = 0
+        errors = []
+        warnings = []
 
-            sheets_validation = []
-            form_metadata = {}
-            questions_count = 0
-            options_count = 0
-            errors = []
-            warnings = []
+        forms_validation = self._validate_sheet(df_dict, 'Forms', self.REQUIRED_FORMS_COLUMNS)
+        sheets_validation.append(forms_validation)
 
-            forms_validation = self._validate_sheet(df_dict, 'Forms', self.REQUIRED_FORMS_COLUMNS)
-            sheets_validation.append(forms_validation)
+        if not forms_validation['exists']:
+            errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Forms" is missing', 'location': 'File structure', 'row': None, 'column': None})
+        elif forms_validation['missing_columns']:
+            for col in forms_validation['missing_columns']:
+                errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Forms sheet', 'row': None, 'column': col})
 
-            if not forms_validation['exists']:
-                errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Forms" is missing', 'location': 'File structure', 'row': None, 'column': None})
-            elif forms_validation['missing_columns']:
-                for col in forms_validation['missing_columns']:
-                    errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Forms sheet', 'row': None, 'column': col})
+        if forms_validation['exists']:
+            if not forms_validation['missing_columns']:
+                forms_df = df_dict['Forms']
+                forms_errors, forms_warnings, form_metadata = self._validate_forms_content(forms_df)
+                errors.extend(forms_errors)
+                warnings.extend(forms_warnings)
 
-            if forms_validation['exists']:
-                if not forms_validation['missing_columns']:
-                    forms_df = df_dict['Forms']
-                    forms_errors, forms_warnings, form_metadata = self._validate_forms_content(forms_df)
-                    errors.extend(forms_errors)
-                    warnings.extend(forms_warnings)
+        questions_validation = self._validate_sheet(df_dict, 'Questions Info', self.REQUIRED_QUESTIONS_COLUMNS)
+        sheets_validation.append(questions_validation)
 
-            questions_validation = self._validate_sheet(df_dict, 'Questions Info', self.REQUIRED_QUESTIONS_COLUMNS)
-            sheets_validation.append(questions_validation)
+        if not questions_validation['exists']:
+            errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Questions Info" is missing', 'location': 'File structure', 'row': None, 'column': None})
+        elif questions_validation['missing_columns']:
+            for col in questions_validation['missing_columns']:
+                errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Questions Info sheet', 'row': None, 'column': col})
 
-            if not questions_validation['exists']:
-                errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Questions Info" is missing', 'location': 'File structure', 'row': None, 'column': None})
-            elif questions_validation['missing_columns']:
-                for col in questions_validation['missing_columns']:
-                    errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Questions Info sheet', 'row': None, 'column': col})
-
-            if questions_validation['exists']:
-                if not questions_validation['missing_columns']:
-                    questions_df = df_dict['Questions Info']
-                    questions_count = len(questions_df)
-                    questions_errors, questions_warnings = self._validate_questions_content(questions_df)
-                    errors.extend(questions_errors)
-                    warnings.extend(questions_warnings)
-
-            options_validation = self._validate_sheet(df_dict, 'Answer Options', self.REQUIRED_OPTIONS_COLUMNS)
-            sheets_validation.append(options_validation)
-
-            if not options_validation['exists']:
-                errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Answer Options" is missing', 'location': 'File structure', 'row': None, 'column': None})
-            elif options_validation['missing_columns']:
-                for col in options_validation['missing_columns']:
-                    errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Answer Options sheet', 'row': None, 'column': col})
-
-            if options_validation['exists']:
-                if not options_validation['missing_columns']:
-                    options_df = df_dict['Answer Options']
-                    options_count = len(options_df)
-                    options_errors, options_warnings = self._validate_options_content(options_df)
-                    errors.extend(options_errors)
-                    warnings.extend(options_warnings)
-
-            if (questions_validation['exists'] and options_validation['exists'] and
-                    not questions_validation['missing_columns'] and not options_validation['missing_columns']):
+        if questions_validation['exists']:
+            if not questions_validation['missing_columns']:
                 questions_df = df_dict['Questions Info']
+                questions_count = len(questions_df)
+                questions_errors, questions_warnings = self._validate_questions_content(questions_df)
+                errors.extend(questions_errors)
+                warnings.extend(questions_warnings)
+
+        options_validation = self._validate_sheet(df_dict, 'Answer Options', self.REQUIRED_OPTIONS_COLUMNS)
+        sheets_validation.append(options_validation)
+
+        if not options_validation['exists']:
+            errors.append({'type': 'missing_sheet', 'message': 'Required sheet "Answer Options" is missing', 'location': 'File structure', 'row': None, 'column': None})
+        elif options_validation['missing_columns']:
+            for col in options_validation['missing_columns']:
+                errors.append({'type': 'missing_column', 'message': f'Required column "{col}" is missing', 'location': 'Answer Options sheet', 'row': None, 'column': col})
+
+        if options_validation['exists']:
+            if not options_validation['missing_columns']:
                 options_df = df_dict['Answer Options']
-                cross_errors = self._validate_cross_references(questions_df, options_df)
-                errors.extend(cross_errors)
+                options_count = len(options_df)
+                options_errors, options_warnings = self._validate_options_content(options_df)
+                errors.extend(options_errors)
+                warnings.extend(options_warnings)
 
-            is_valid = (all(sheet['exists'] and not sheet['missing_columns'] for sheet in sheets_validation) and len(errors) == 0)
+        if (questions_validation['exists'] and options_validation['exists'] and
+                not questions_validation['missing_columns'] and not options_validation['missing_columns']):
+            questions_df = df_dict['Questions Info']
+            options_df = df_dict['Answer Options']
+            cross_errors = self._validate_cross_references(questions_df, options_df)
+            errors.extend(cross_errors)
 
-            validation_time = time.time() - start_validation
-            log_metric('validation_time_per_form', validation_time)
+        is_valid = (all(sheet['exists'] and not sheet['missing_columns'] for sheet in sheets_validation) and len(errors) == 0)
 
-            return {
-                'valid': is_valid,
-                'message': "File format is valid." if is_valid else f"Found {len(errors)} error(s) and {len(warnings)} warning(s).",
-                'sheets': sheets_validation,
-                'form_metadata': form_metadata,
-                'questions_count': questions_count,
-                'options_count': options_count,
-                'errors': errors,
-                'warnings': warnings
-            }
+        validation_time = time.time() - start_validation
+        log_metric('validation_time_per_form', validation_time)
+
+        return {
+            'valid': is_valid,
+            'message': "File format is valid." if is_valid else f"Found {len(errors)} error(s) and {len(warnings)} warning(s).",
+            'sheets': sheets_validation,
+            'form_metadata': form_metadata,
+            'questions_count': questions_count,
+            'options_count': options_count,
+            'errors': errors,
+            'warnings': warnings
+        }
+
+    async def validate_file(self, file) -> Dict[str, Any]:
+        try:
+            df_dict = read_excel_sheets(file.file)
+            return self.validate_sheets(df_dict)
         except Exception as e:
             logger.error(f"Error validating file: {str(e)}")
             return {
@@ -134,14 +136,14 @@ class XLSFormValidator:
         finally:
             await file.seek(0)
 
-    def _validate_sheet(self, df_dict: Dict[str, pd.DataFrame], sheet_name: str, required_columns: List[str]) -> Dict[str, Any]:
+    def _validate_sheet(self, df_dict: Dict[str, Sheet], sheet_name: str, required_columns: List[str]) -> Dict[str, Any]:
         exists = sheet_name in df_dict
         columns = list(df_dict[sheet_name].columns) if exists else []
         missing_columns = [col for col in required_columns if col not in columns]
         row_count = len(df_dict[sheet_name]) if exists else 0
         return {'name': sheet_name, 'exists': exists, 'columns': columns, 'required_columns': required_columns, 'missing_columns': missing_columns, 'row_count': row_count}
 
-    def _validate_forms_content(self, forms_df: pd.DataFrame) -> tuple:
+    def _validate_forms_content(self, forms_df: Sheet) -> tuple:
         errors = []
         warnings = []
         form_metadata = {}
@@ -154,7 +156,7 @@ class XLSFormValidator:
 
         if 'Language' in forms_df.columns:
             language = str(first_row['Language']).strip().lower()
-            if pd.isna(first_row['Language']) or language == '':
+            if is_na(first_row['Language']) or language == '':
                 errors.append({'type': 'missing_value', 'message': 'Language field is required', 'location': 'Forms sheet', 'row': 1, 'column': 'Language'})
             elif language not in self.VALID_LANGUAGES:
                 warnings.append({'type': 'invalid_language', 'message': f'Language "{language}" is not in the standard ISO 639-1 list. Supported: {", ".join(self.VALID_LANGUAGES)}', 'location': 'Forms sheet', 'row': 1, 'column': 'Language'})
@@ -162,7 +164,7 @@ class XLSFormValidator:
 
         if 'Title' in forms_df.columns:
             title = str(first_row['Title']).strip()
-            if pd.isna(first_row['Title']) or title == '' or title == 'nan':
+            if is_na(first_row['Title']) or title == '' or title == 'nan':
                 errors.append({'type': 'missing_value', 'message': 'Title field is required', 'location': 'Forms sheet', 'row': 1, 'column': 'Title'})
             elif len(title) > 255:
                 errors.append({'type': 'invalid_value', 'message': 'Title must be 255 characters or less', 'location': 'Forms sheet', 'row': 1, 'column': 'Title'})
@@ -174,7 +176,7 @@ class XLSFormValidator:
 
         return errors, warnings, form_metadata
 
-    def _validate_questions_content(self, questions_df: pd.DataFrame) -> tuple:
+    def _validate_questions_content(self, questions_df: Sheet) -> tuple:
         errors = []
         warnings = []
 
@@ -200,7 +202,7 @@ class XLSFormValidator:
                 errors.append({'type': 'invalid_type', 'message': 'Order must be a valid integer', 'location': 'Questions Info sheet', 'row': row_num, 'column': 'Order'})
 
             title = str(row['Title']).strip()
-            if pd.isna(row['Title']) or title == '' or title == 'nan':
+            if is_na(row['Title']) or title == '' or title == 'nan':
                 errors.append({'type': 'missing_value', 'message': 'Title field is required', 'location': 'Questions Info sheet', 'row': row_num, 'column': 'Title'})
             elif len(title) > 1000:
                 warnings.append({'type': 'long_value', 'message': 'Title is very long (>1000 characters), consider shortening', 'location': 'Questions Info sheet', 'row': row_num, 'column': 'Title'})
@@ -225,7 +227,7 @@ class XLSFormValidator:
 
         return errors, warnings
 
-    def _validate_options_content(self, options_df: pd.DataFrame) -> tuple:
+    def _validate_options_content(self, options_df: Sheet) -> tuple:
         errors = []
         warnings = []
 
@@ -259,14 +261,14 @@ class XLSFormValidator:
                 errors.append({'type': 'invalid_type', 'message': 'Id must be a valid integer', 'location': 'Answer Options sheet', 'row': row_num, 'column': 'Id'})
 
             label = str(row['Label']).strip()
-            if pd.isna(row['Label']) or label == '' or label == 'nan':
+            if is_na(row['Label']) or label == '' or label == 'nan':
                 errors.append({'type': 'missing_value', 'message': 'Label field is required', 'location': 'Answer Options sheet', 'row': row_num, 'column': 'Label'})
             elif len(label) > 500:
                 warnings.append({'type': 'long_value', 'message': 'Label is very long (>500 characters), consider shortening', 'location': 'Answer Options sheet', 'row': row_num, 'column': 'Label'})
 
         return errors, warnings
 
-    def _validate_cross_references(self, questions_df: pd.DataFrame, options_df: pd.DataFrame) -> List[Dict]:
+    def _validate_cross_references(self, questions_df: Sheet, options_df: Sheet) -> List[Dict]:
         errors = []
         choice_question_orders = set()
         question_orders = set()

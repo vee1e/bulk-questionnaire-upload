@@ -10,7 +10,7 @@ This class composes them and keeps backward-compatible class-level constants
 so that main.py and any existing tests continue to work without changes.
 """
 
-import pandas as pd
+from services.excel_reader import read_excel_sheets
 from fastapi import UploadFile
 from typing import Dict, List, Any
 from models.form import ParsedForm
@@ -69,6 +69,9 @@ class XLSFormParser:
     # Public API
     # ---------------------------------------------------------------------------
 
+    def validate_sheets(self, df_dict) -> Dict[str, Any]:
+        return self._validator.validate_sheets(df_dict)
+
     async def validate_file(self, file: UploadFile) -> Dict[str, Any]:
         """Validate an uploaded XLS/XLSX file and return a structured report."""
         return await self._validator.validate_file(file)
@@ -77,7 +80,7 @@ class XLSFormParser:
         """Parse, validate, and persist an XLSForm file. Returns a ParsedForm."""
         start_all = time.time()
         try:
-            df_dict = pd.read_excel(file.file, sheet_name=None)
+            df_dict = read_excel_sheets(file.file)
 
             forms_df = df_dict["Forms"]
             questions_df = df_dict["Questions Info"]
@@ -189,7 +192,7 @@ class XLSFormParser:
         try:
             # ---- Try to read the workbook ------------------------------------
             try:
-                df_dict = pd.read_excel(file.file, sheet_name=None)
+                df_dict = read_excel_sheets(file.file)
             except Exception as e:
                 msg = str(e)
                 if "Excel file format cannot be determined" in msg:
