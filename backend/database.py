@@ -1,9 +1,11 @@
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import certifi
+import asyncio
 import logging
-from dotenv import load_dotenv
+import os
 from urllib.parse import quote_plus
+
+import certifi
+from dotenv import load_dotenv
+from motor.motor_asyncio import AsyncIOMotorClient
 
 load_dotenv()
 
@@ -29,7 +31,12 @@ if not MONGODB_URL:
     else:
         MONGODB_URL = f"mongodb://{host}/{DATABASE_NAME}"
 
-async_client = AsyncIOMotorClient(MONGODB_URL, tlsCAFile=certifi.where())
+async_client = AsyncIOMotorClient(
+    MONGODB_URL,
+    tlsCAFile=certifi.where(),
+    maxPoolSize=50,
+    minPoolSize=5,
+)
 database = async_client[DATABASE_NAME]
 
 forms_collection = database.forms
@@ -37,10 +44,20 @@ questions_collection = database.questions
 options_collection = database.options
 
 
+async def ensure_indexes() -> None:
+    """Create indexes on hot query/delete predicates."""
+    await asyncio.gather(
+        questions_collection.create_index("form_id", background=True),
+        options_collection.create_index("form_id", background=True),
+        forms_collection.create_index([("created_at", -1)], background=True),
+    )
+
+
 async def connect_to_mongo() -> None:
-    """Connect to MongoDB."""
+    """Connect to MongoDB and ensure collection indexes exist."""
     try:
         await async_client.admin.command("ping")
+        await ensure_indexes()
         logger.info("Connected to MongoDB")
     except Exception as e:
         logger.error("Failed to connect to MongoDB")

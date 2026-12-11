@@ -1,8 +1,7 @@
-"""Lightweight Excel (.xlsx / .xls) reader backed directly by openpyxl and xlrd.
+"""Fast Excel (.xlsx / .xls) reader backed by Rust python-calamine with openpyxl/xlrd fallback.
 
-Replaces pandas for the narrow tabular operations used by XLSForm parsing and
-validation while preserving identical behavior for sheets, headers, empty rows,
-numeric coercion, and missing values.
+Preserves exact Sheet API compatibility while storing raw list rows and
+integer column indices so hot paths avoid per-row dict allocation overhead.
 """
 
 from __future__ import annotations
@@ -10,23 +9,24 @@ from __future__ import annotations
 import io
 import math
 from datetime import date, datetime
-from typing import Any, BinaryIO, Dict, Iterator, List, Tuple
+from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Tuple, Union
 
 import openpyxl
 import xlrd
+from python_calamine import CalamineWorkbook
 
 
 def is_na(value: Any) -> bool:
     """Return True for missing/NaN cell values (matching pandas.isna semantics)."""
     if value is None:
         return True
-    if isinstance(value, float) and math.isnan(value):
+    if type(value) is float and math.isnan(value):
         return True
     return False
 
 
 def not_na(value: Any) -> bool:
-    return not is_na(value)
+    return value is not None and not (type(value) is float and math.isnan(value))
 
 
 def parse_iso_datetime(value: Any) -> str:
@@ -57,93 +57,172 @@ def parse_iso_datetime(value: Any) -> str:
 def _normalize_cell(value: Any) -> Any:
     if value is None:
         return None
-    if isinstance(value, float):
+    t = type(value)
+    if t is int:
+        return value
+    if t is str:
+        return None if value == "" else value
+    if t is float:
         if math.isnan(value):
             return None
         if value.is_integer():
             return int(value)
         return value
-    if isinstance(value, str) and value == "":
-        return None
     return value
 
 
 class _ILocIndexer:
-    __slots__ = ("_rows",)
+    __slots__ = ("_sheet",)
 
-    def __init__(self, rows: List[Dict[str, Any]]) -> None:
-        self._rows = rows
+    def __init__(self, sheet: "Sheet") -> None:
+        self._sheet = sheet
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
-        return self._rows[index]
+        return self._sheet.row_dict(index)
 
 
 class Sheet:
-    """Minimal tabular container supporting the DataFrame subset used by XLSForm services."""
+    """Minimal tabular container with O(1) indexed raw rows and lazy dict views."""
 
-    __slots__ = ("columns", "_rows", "iloc")
+    __slots__ = ("columns", "_col_index", "_raw_rows", "_dict_rows", "iloc")
 
-    def __init__(self, columns: List[str], rows: List[Dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        columns: List[str],
+        rows: List[Any],
+        *,
+        is_raw: bool = False,
+    ) -> None:
         self.columns = columns
-        self._rows = rows
-        self.iloc = _ILocIndexer(rows)
+        self._col_index: Dict[str, int] = {c: i for i, c in enumerate(columns)}
+        if is_raw:
+            self._raw_rows: List[List[Any]] = rows
+            self._dict_rows: Optional[List[Dict[str, Any]]] = None
+        else:
+            self._dict_rows = rows
+            self._raw_rows = [[r.get(c) for c in columns] for r in rows]
+        self.iloc = _ILocIndexer(self)
 
     @property
     def empty(self) -> bool:
-        return len(self._rows) == 0
+        return len(self._raw_rows) == 0
 
     def __len__(self) -> int:
-        return len(self._rows)
+        return len(self._raw_rows)
+
+    def row_dict(self, index: int) -> Dict[str, Any]:
+        if self._dict_rows is not None:
+            return self._dict_rows[index]
+        return dict(zip(self.columns, self._raw_rows[index]))
+
+    def _ensure_dict_rows(self) -> List[Dict[str, Any]]:
+        if self._dict_rows is None:
+            cols = self.columns
+            self._dict_rows = [dict(zip(cols, r)) for r in self._raw_rows]
+        return self._dict_rows
 
     def iterrows(self) -> Iterator[Tuple[int, Dict[str, Any]]]:
-        return enumerate(self._rows)
+        return enumerate(self._ensure_dict_rows())
 
     def group_by_int(self, column: str) -> Dict[int, List[Dict[str, Any]]]:
         """Group rows by integer value of `column` in O(N)."""
+        idx = self._col_index.get(column)
+        if idx is None:
+            return {}
+        dict_rows = self._ensure_dict_rows()
         groups: Dict[int, List[Dict[str, Any]]] = {}
-        for row in self._rows:
-            val = row.get(column)
-            if is_na(val):
+        for row, drow in zip(self._raw_rows, dict_rows):
+            val = row[idx]
+            if val is None:
                 continue
-            try:
-                key = int(val)
-            except (ValueError, TypeError):
-                continue
-            groups.setdefault(key, []).append(row)
+            if type(val) is int:
+                key = val
+            else:
+                try:
+                    key = int(val)
+                except (ValueError, TypeError):
+                    continue
+            bucket = groups.get(key)
+            if bucket is None:
+                groups[key] = [drow]
+            else:
+                bucket.append(drow)
         return groups
+
+
+def _build_columns(header_row: List[Any]) -> List[str]:
+    columns: List[str] = []
+    seen: Dict[str, int] = {}
+    for idx, cell in enumerate(header_row):
+        if cell is None or (type(cell) is float and math.isnan(cell)):
+            base = f"Unnamed: {idx}"
+        else:
+            s = str(cell)
+            base = f"Unnamed: {idx}" if not s.strip() else s
+        count = seen.get(base, 0)
+        seen[base] = count + 1
+        columns.append(base if count == 0 else f"{base}.{count}")
+    return columns
 
 
 def _build_sheet(raw_rows: List[List[Any]]) -> Sheet:
     if not raw_rows:
-        return Sheet([], [])
+        return Sheet([], [], is_raw=True)
 
-    header_row = raw_rows[0]
-    columns: List[str] = []
-    seen: Dict[str, int] = {}
-    for idx, cell in enumerate(header_row):
-        if is_na(cell) or str(cell).strip() == "":
-            base = f"Unnamed: {idx}"
-        else:
-            base = str(cell)
-        count = seen.get(base, 0)
-        seen[base] = count + 1
-        columns.append(base if count == 0 else f"{base}.{count}")
-
+    columns = _build_columns(raw_rows[0])
     num_cols = len(columns)
-    rows: List[Dict[str, Any]] = []
+    norm_rows: List[List[Any]] = []
+    norm_append = norm_rows.append
+    _isnan = math.isnan
+    _type = type
+    _int = int
+    _str = str
+    _float = float
+
     for raw in raw_rows[1:]:
-        normalized = [
-            _normalize_cell(raw[i]) if i < len(raw) else None
-            for i in range(num_cols)
-        ]
-        if all(v is None for v in normalized):
-            continue
-        rows.append(dict(zip(columns, normalized)))
+        rlen = len(raw)
+        if rlen < num_cols:
+            raw.extend([None] * (num_cols - rlen))
+        elif rlen > num_cols:
+            del raw[num_cols:]
+        has_val = False
+        for i in range(num_cols):
+            v = raw[i]
+            if v is None:
+                continue
+            t = _type(v)
+            if t is _int:
+                has_val = True
+            elif t is _str:
+                if v == "":
+                    raw[i] = None
+                else:
+                    has_val = True
+            elif t is _float:
+                if _isnan(v):
+                    raw[i] = None
+                else:
+                    if v.is_integer():
+                        raw[i] = _int(v)
+                    has_val = True
+            else:
+                has_val = True
+        if has_val:
+            norm_append(raw)
 
-    return Sheet(columns, rows)
+    return Sheet(columns, norm_rows, is_raw=True)
 
 
-def _read_xlsx(data: bytes) -> Dict[str, Sheet]:
+def _read_calamine(data: bytes) -> Dict[str, Sheet]:
+    wb = CalamineWorkbook.from_filelike(io.BytesIO(data))
+    sheets: Dict[str, Sheet] = {}
+    for name in wb.sheet_names:
+        raw_rows = wb.get_sheet_by_name(name).to_python(skip_empty_area=False)
+        sheets[name] = _build_sheet(raw_rows)
+    return sheets
+
+
+def _read_xlsx_fallback(data: bytes) -> Dict[str, Sheet]:
     wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     try:
         sheets: Dict[str, Sheet] = {}
@@ -156,7 +235,7 @@ def _read_xlsx(data: bytes) -> Dict[str, Sheet]:
         wb.close()
 
 
-def _read_xls(data: bytes) -> Dict[str, Sheet]:
+def _read_xls_fallback(data: bytes) -> Dict[str, Sheet]:
     wb = xlrd.open_workbook(file_contents=data)
     sheets: Dict[str, Sheet] = {}
     for name in wb.sheet_names():
@@ -179,22 +258,27 @@ def _read_xls(data: bytes) -> Dict[str, Sheet]:
     return sheets
 
 
-def read_excel_sheets(file_obj: BinaryIO) -> Dict[str, Sheet]:
-    """Read all sheets from an .xlsx or .xls file-like object."""
-    pos = file_obj.tell() if hasattr(file_obj, "tell") else None
-    if pos:
-        file_obj.seek(0)
-    data = file_obj.read()
+def read_excel_sheets(source: Union[bytes, bytearray, memoryview, BinaryIO]) -> Dict[str, Sheet]:
+    """Read all sheets from an .xlsx or .xls bytes buffer or file-like object."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        data = bytes(source) if not isinstance(source, bytes) else source
+    else:
+        pos = source.tell() if hasattr(source, "tell") else None
+        if pos:
+            source.seek(0)
+        data = source.read()
+
     if not data:
         raise ValueError("Empty Excel file")
 
-    # Detect ZIP (.xlsx) vs OLE2 (.xls) by magic bytes
-    if data[:4] == b"PK\x03\x04":
-        return _read_xlsx(data)
-    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-        return _read_xls(data)
+    is_zip = data[:4] == b"PK\x03\x04"
+    is_ole = data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    if not is_zip and not is_ole:
+        raise ValueError("Excel file format cannot be determined")
 
     try:
-        return _read_xlsx(data)
+        return _read_calamine(data)
     except Exception:
-        return _read_xls(data)
+        if is_zip:
+            return _read_xlsx_fallback(data)
+        return _read_xls_fallback(data)

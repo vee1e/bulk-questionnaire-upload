@@ -1,26 +1,38 @@
-from fastapi import FastAPI, UploadFile, HTTPException, File, Request
-from starlette.datastructures import UploadFile as StarletteUploadFile
-from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
-from services.xlsform_parser import XLSFormParser
-from services.database_service import DatabaseService
-from models.form import FormValidation
-from database import connect_to_mongo, close_mongo_connection
-from utils import log_metric
-import logging
 import asyncio
-from typing import List, Optional
-import time
+import logging
 import os
+import time
+from typing import Any, List, Optional
+
+import orjson
+import uvicorn
+from database import close_mongo_connection, connect_to_mongo
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from models.form import FormValidation
+from services.database_service import DatabaseService
 from services.excel_reader import read_excel_sheets
+from services.xlsform_parser import XLSFormParser
 from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from utils import log_metric
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB hard limit
+
+
+def _json_response(payload: Any, status_code: int = 200) -> Response:
+    """Fast JSON response using orjson directly, bypassing FastAPI's jsonable_encoder."""
+    return Response(
+        content=orjson.dumps(payload),
+        media_type="application/json",
+        status_code=status_code,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Rate limiter
@@ -33,12 +45,9 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # ---------------------------------------------------------------------------
 # CORS
-# Strip trailing slashes so the browser-sent origin (no slash) matches exactly.
-# FRONTEND_URL may be a comma-separated list for multi-origin deployments.
 # ---------------------------------------------------------------------------
 _raw_frontend = os.getenv("FRONTEND_URL", "http://localhost:4200")
 _allowed_origins = [o.strip().rstrip("/") for o in _raw_frontend.split(",") if o.strip()]
-# Always permit localhost so local development works without environment setup
 for _dev in ["http://localhost:4200", "http://localhost:8000"]:
     if _dev not in _allowed_origins:
         _allowed_origins.append(_dev)
@@ -52,13 +61,13 @@ app.add_middleware(
     max_age=600,
 )
 
+
 # ---------------------------------------------------------------------------
-# File-size guard — reads at most MAX_FILE_SIZE+1 bytes so huge files are
-# rejected before the parser ever touches them.
+# File-size guard - reads uploaded bytes ONCE (at most MAX_FILE_SIZE + 1)
+# so callers reuse the buffer without seeking and re-reading.
 # ---------------------------------------------------------------------------
-async def _check_file_size(upload: UploadFile, filename: str) -> int:
+async def _read_upload_bytes(upload: UploadFile, filename: str) -> bytes:
     chunk = await upload.read(MAX_FILE_SIZE + 1)
-    await upload.seek(0)
     if len(chunk) == 0:
         raise HTTPException(
             status_code=400,
@@ -78,13 +87,15 @@ async def _check_file_size(upload: UploadFile, filename: str) -> int:
                 "error_type": "FILE_TOO_LARGE",
             },
         )
-    return len(chunk)
+    return chunk
 
 
-# ---------------------------------------------------------------------------
-# Map internal exception messages to user-friendly error details without
-# leaking stack traces, file paths, or connection strings.
-# ---------------------------------------------------------------------------
+async def _check_file_size(upload: UploadFile, filename: str) -> int:
+    data = await _read_upload_bytes(upload, filename)
+    await upload.seek(0)
+    return len(data)
+
+
 def _parse_error_detail(error_message: str, filename: str) -> dict:
     base: dict = {
         "error": "Parsing failed",
@@ -157,19 +168,21 @@ async def shutdown_event() -> None:
 async def validate_file(request: Request, file: UploadFile = File(...)):
     """Validate the uploaded Excel file format."""
     if not file.filename or not file.filename.endswith((".xls", ".xlsx")):
-        return FormValidation(
-            valid=False,
-            message="Invalid file format. Only .xls/.xlsx files are allowed.",
-            sheets=[],
-            form_metadata={},
-            questions_count=0,
-            options_count=0,
-        )
-    await _check_file_size(file, file.filename)
+        return _json_response({
+            "valid": False,
+            "message": "Invalid file format. Only .xls/.xlsx files are allowed.",
+            "sheets": [],
+            "form_metadata": {},
+            "questions_count": 0,
+            "options_count": 0,
+            "errors": None,
+            "warnings": None,
+        })
+    data = await _read_upload_bytes(file, file.filename)
     try:
         parser = XLSFormParser()
-        validation_result = await parser.validate_file(file)
-        return FormValidation(**validation_result)
+        validation_result = parser.validate_bytes(data)
+        return _json_response(validation_result)
     except HTTPException:
         raise
     except Exception as e:
@@ -222,12 +235,14 @@ async def parse_file(request: Request):
             detail={"error": "Missing file", "message": "No file content was uploaded.", "error_type": "MISSING_FILE"},
         )
 
-    await _check_file_size(upload, filename)
+    data = await _read_upload_bytes(upload, filename)
 
     try:
         parser = XLSFormParser()
-        result = await parser.parse_file_only(upload)
+        result = parser.parse_bytes_only(data, filename=filename, as_json_bytes=True)
 
+        if isinstance(result, bytes):
+            return Response(content=result, media_type="application/json")
         if isinstance(result, dict) and result.get("valid") is False:
             raise HTTPException(
                 status_code=400,
@@ -241,7 +256,7 @@ async def parse_file(request: Request):
                     "suggestions": ["Fix the validation errors listed below", "Check that all required fields are filled in"],
                 },
             )
-        return result
+        return _json_response(result)
     except HTTPException:
         raise
     except Exception as e:
@@ -258,8 +273,8 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
     async def process_file(file: UploadFile):
         try:
-            await _check_file_size(file, file.filename or "")
-            return await parser.parse_file(file)
+            data = await _read_upload_bytes(file, file.filename or "")
+            return await parser.parse_bytes(data, filename=file.filename)
         except HTTPException as exc:
             return {"error": exc.detail, "filename": file.filename, "error_type": "FILE_ERROR"}
         except Exception as e:
@@ -282,7 +297,7 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     log_metric("total_forms", len(files))
     if files:
         log_metric("avg_one_form_process_time", batch_time / len(files))
-    return results
+    return _json_response(results)
 
 
 @app.get("/api/forms")
@@ -291,7 +306,7 @@ async def get_all_forms(request: Request):
     """Get all forms from the database."""
     try:
         forms = await db_service.get_all_forms()
-        return {"forms": forms, "count": len(forms)}
+        return _json_response({"forms": forms, "count": len(forms)})
     except Exception as e:
         logger.error(f"Error getting forms: {e}")
         raise HTTPException(status_code=500, detail="Failed to retrieve forms.")
@@ -302,13 +317,18 @@ async def get_all_forms(request: Request):
 async def get_form_by_id(request: Request, form_id: str):
     """Get a specific form by ID in tempData.json format."""
     try:
-        form = await db_service.get_form_by_id(form_id)
+        form, questions, options = await asyncio.gather(
+            db_service.get_form_by_id(form_id),
+            db_service.get_questions_by_form_id(form_id),
+            db_service.get_options_by_form_id(form_id),
+        )
         if not form:
             raise HTTPException(status_code=404, detail="Form not found")
-        questions = await db_service.get_questions_by_form_id(form_id)
-        options = await db_service.get_options_by_form_id(form_id)
         parser = XLSFormParser()
-        return parser._convert_db_to_temp_data_format(form, questions, options)
+        return Response(
+            content=parser.convert_db_to_temp_data_json_bytes(form, questions, options),
+            media_type="application/json",
+        )
     except HTTPException:
         raise
     except Exception as e:
@@ -322,13 +342,12 @@ async def update_form(request: Request, form_id: str, file: UploadFile = File(..
     """Update an existing form by ID with a new XLS file."""
     if not file.filename or not file.filename.endswith((".xls", ".xlsx")):
         raise HTTPException(status_code=400, detail="Invalid file format. Only .xls/.xlsx files are allowed.")
-    await _check_file_size(file, file.filename)
+    data = await _read_upload_bytes(file, file.filename)
     try:
         parser = XLSFormParser()
 
-        # Read workbook once, then validate before touching the database
         try:
-            df_dict = read_excel_sheets(file.file)
+            df_dict = read_excel_sheets(data)
         except Exception as e:
             logger.error(f"Error reading file for update {form_id}: {e}")
             raise HTTPException(
@@ -357,14 +376,28 @@ async def update_form(request: Request, form_id: str, file: UploadFile = File(..
         questions_data = parser._parse_questions_data(df_dict["Questions Info"])
         options_data = parser._parse_options_data(df_dict["Answer Options"])
 
+        if hasattr(db_service, "update_form_and_return"):
+            payload = await db_service.update_form_and_return(form_id, form_metadata, questions_data, options_data)
+            if payload is None:
+                raise HTTPException(status_code=500, detail="Failed to update form.")
+            return _json_response(payload)
+
         success = await db_service.update_form(form_id, form_metadata, questions_data, options_data)
         if not success:
             raise HTTPException(status_code=500, detail="Failed to update form.")
 
-        form = await db_service.get_form_by_id(form_id)
-        questions = await db_service.get_questions_by_form_id(form_id)
-        options = await db_service.get_options_by_form_id(form_id)
-        return {"form": form, "questions": questions, "options": options, "questions_count": len(questions), "options_count": len(options)}
+        form, questions, options = await asyncio.gather(
+            db_service.get_form_by_id(form_id),
+            db_service.get_questions_by_form_id(form_id),
+            db_service.get_options_by_form_id(form_id),
+        )
+        return _json_response({
+            "form": form,
+            "questions": questions,
+            "options": options,
+            "questions_count": len(questions),
+            "options_count": len(options),
+        })
     except HTTPException:
         raise
     except Exception as e:
@@ -378,15 +411,18 @@ async def delete_form(request: Request, form_id: str):
     """Delete a form and all related data."""
     start = time.time()
     try:
-        questions = await db_service.get_questions_by_form_id(form_id)
-        options = await db_service.get_options_by_form_id(form_id)
-        success = await db_service.delete_form(form_id)
+        if hasattr(db_service, "delete_form_with_counts"):
+            success, q_count, o_count = await db_service.delete_form_with_counts(form_id)
+        else:
+            success = await db_service.delete_form(form_id)
+            q_count = 0
+            o_count = 0
         log_metric("delete_form_time", time.time() - start)
-        log_metric("deleted_questions", len(questions))
-        log_metric("deleted_options", len(options))
+        log_metric("deleted_questions", q_count)
+        log_metric("deleted_options", o_count)
         if not success:
             raise HTTPException(status_code=404, detail="Form not found")
-        return {"message": "Form deleted successfully"}
+        return _json_response({"message": "Form deleted successfully"})
     except HTTPException:
         raise
     except Exception as e:
@@ -407,7 +443,7 @@ async def delete_all_forms(request: Request):
         log_metric("deleted_forms", counts.get("forms", 0))
         log_metric("deleted_questions", counts.get("questions", 0))
         log_metric("deleted_options", counts.get("options", 0))
-        return {"message": "All forms deleted successfully"}
+        return _json_response({"message": "All forms deleted successfully"})
     except HTTPException:
         raise
     except Exception as e:
