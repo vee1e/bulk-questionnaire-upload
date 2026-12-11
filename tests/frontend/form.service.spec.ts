@@ -91,4 +91,11 @@ describe('FormService', () => {
     expect(spy).toHaveBeenCalled()
     expect(spy.mock.calls[0][0]).toContain('/api/forms')
   })
+
+  it('should GET /api/forms/:id/preview with offset and limit', () => {
+    const spy = vi.spyOn(httpStub, 'get')
+    service.getFormPreview('big40k', 200, 100).subscribe()
+    expect(spy).toHaveBeenCalled()
+    expect(spy.mock.calls[0][0]).toContain('/api/forms/big40k/preview?offset=200&limit=100')
+  })
 })

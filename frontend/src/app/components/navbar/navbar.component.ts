@@ -5,11 +5,13 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
 import { Subscription } from 'rxjs';
 import { FormPreviewService } from '../../services/form-preview.service';
-import { FormDetails, OptionData, QuestionData } from '../../services/form.service';
+import { FormDetails, FormService, OptionData, PREVIEW_PAGE_SIZE, QuestionData } from '../../services/form.service';
 
 const ROW_H = 104;
 const VIEW_H = 380;
 const OVERSCAN = 5;
+
+interface RowView { idx: number; q: QuestionData | null; opts: OptionData[]; }
 
 @Component({
   selector: 'app-navbar',
@@ -29,21 +31,26 @@ const OVERSCAN = 5;
     <div class="panel" *ngIf="selectedFormDetails">
       <div class="hdr">
         <h2>{{selectedFormDetails.form.title}}</h2>
-        <p>{{selectedFormDetails.form.language}} &bull; {{selectedFormDetails.form.version}} &bull; {{selectedFormDetails.questions_count | number}} questions &bull; {{selectedFormDetails.options_count | number}} options</p>
+        <p>{{selectedFormDetails.form.language}} &bull; {{selectedFormDetails.form.version}} &bull; {{totalQuestions | number}} questions &bull; {{selectedFormDetails.options_count | number}} options</p>
       </div>
       <div #viewport class="q-viewport" (scroll)="onScroll($event)">
         <div class="spacer" [style.height.px]="totalHeight">
           <div class="window" [style.transform]="'translateY(' + offsetY + 'px)'">
-            <div *ngFor="let item of visibleQuestions; trackBy: trackQ" class="q-item" [class.active]="item.idx === currentQuestionIndex">
-              <div class="q-top">
-                <span class="num">{{item.idx + 1}}</span>
-                <h4 [title]="item.q.title">{{item.q.title}}</h4>
-                <span class="pill">Type {{item.q.input_type}} &bull; Order {{item.q.order}}</span>
-              </div>
-              <div class="opts" *ngIf="item.opts.length > 0">
-                <span class="opt" *ngFor="let o of item.opts.slice(0, 6); trackBy: trackO"><strong>{{o.option_id}}:</strong> {{o.label}}</span>
-                <span class="more" *ngIf="item.opts.length > 6">+{{item.opts.length - 6}} more</span>
-              </div>
+            <div *ngFor="let item of visibleQuestions; trackBy: trackQ" class="q-item" [class.active]="item.idx === currentQuestionIndex" [class.skeleton]="!item.q">
+              <ng-container *ngIf="item.q; else loadingRow">
+                <div class="q-top">
+                  <span class="num">{{item.idx + 1}}</span>
+                  <h4 [title]="item.q.title">{{item.q.title}}</h4>
+                  <span class="pill">Type {{item.q.input_type}} &bull; Order {{item.q.order}}</span>
+                </div>
+                <div class="opts" *ngIf="item.opts.length > 0">
+                  <span class="opt" *ngFor="let o of item.opts.slice(0, 6); trackBy: trackO"><strong>{{o.option_id}}:</strong> {{o.label}}</span>
+                  <span class="more" *ngIf="item.opts.length > 6">+{{item.opts.length - 6}} more</span>
+                </div>
+              </ng-container>
+              <ng-template #loadingRow>
+                <div class="q-top"><span class="num">{{item.idx + 1}}</span><span class="skel-bar"></span></div>
+              </ng-template>
             </div>
           </div>
         </div>
@@ -65,6 +72,8 @@ const OVERSCAN = 5;
     .window { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
     .q-item { height: 96px; margin: 8px 0; padding: 0.6rem 0.75rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; overflow: hidden; box-sizing: border-box; }
     .q-item.active { border: 2px solid #fff; background: rgba(255,255,255,0.1); }
+    .q-item.skeleton { opacity: 0.55; }
+    .skel-bar { height: 14px; width: 45%; border-radius: 4px; background: rgba(255,255,255,0.14); }
     .q-top { display: flex; align-items: center; gap: 0.6rem; }
     .num { background: #fff; color: #000; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 700; }
     .q-top h4 { margin: 0; flex: 1; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -78,31 +87,35 @@ export class NavbarComponent implements OnInit, OnDestroy {
   @ViewChild('viewport') viewport?: ElementRef<HTMLElement>;
   selectedFormDetails: FormDetails | null = null;
   currentQuestionIndex = 0;
-  visibleQuestions: { idx: number; q: QuestionData; opts: OptionData[] }[] = [];
+  totalQuestions = 0;
+  visibleQuestions: RowView[] = [];
   totalHeight = 0;
   offsetY = 0;
 
+  private pages = new Map<number, QuestionData[]>();
+  private loadingPages = new Set<number>();
   private optionsByOrder = new Map<number, OptionData[]>();
+  private activeFormId: string | null = null;
   private scrollTop = 0;
   private rafId: number | null = null;
   private sub?: Subscription;
 
-  constructor(private preview: FormPreviewService, private cdr: ChangeDetectorRef) {}
+  constructor(private preview: FormPreviewService, private formService: FormService, private cdr: ChangeDetectorRef) {}
 
   ngOnInit(): void {
     this.sub = this.preview.selectedFormDetails$.subscribe(details => {
       this.selectedFormDetails = details;
       this.currentQuestionIndex = 0;
       this.scrollTop = 0;
+      this.pages.clear();
+      this.loadingPages.clear();
       this.optionsByOrder.clear();
+      this.activeFormId = details?.form.id ?? null;
+      this.totalQuestions = details ? (details.questions_count || details.questions.length) : 0;
       if (details) {
-        // O(O) single pass instead of O(Q * (Q + O)) per CD tick
-        for (const opt of details.options) {
-          let list = this.optionsByOrder.get(opt.order);
-          if (!list) { list = []; this.optionsByOrder.set(opt.order, list); }
-          list.push(opt);
-        }
+        this.ingestPage(details.offset ?? 0, details.questions, details.options);
       }
+      if (this.viewport) this.viewport.nativeElement.scrollTop = 0;
       this.updateWindow();
       this.cdr.markForCheck();
     });
@@ -111,6 +124,41 @@ export class NavbarComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
     if (this.rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.rafId);
+  }
+
+  private ingestPage(offset: number, questions: QuestionData[], options: OptionData[]): void {
+    for (let i = 0; i < questions.length; i++) {
+      const absIdx = offset + i;
+      const pIdx = Math.floor(absIdx / PREVIEW_PAGE_SIZE);
+      let bucket = this.pages.get(pIdx);
+      if (!bucket) { bucket = []; this.pages.set(pIdx, bucket); }
+      bucket[absIdx - pIdx * PREVIEW_PAGE_SIZE] = questions[i];
+    }
+    const grouped = new Map<number, OptionData[]>();
+    for (const opt of options) {
+      let list = grouped.get(opt.order);
+      if (!list) { list = []; grouped.set(opt.order, list); }
+      list.push(opt);
+    }
+    grouped.forEach((list, ord) => this.optionsByOrder.set(ord, list));
+  }
+
+  private ensurePage(pageIdx: number): void {
+    const fid = this.activeFormId;
+    if (!fid || pageIdx < 0 || pageIdx * PREVIEW_PAGE_SIZE >= this.totalQuestions) return;
+    if (this.pages.has(pageIdx) || this.loadingPages.has(pageIdx)) return;
+    this.loadingPages.add(pageIdx);
+    const offset = pageIdx * PREVIEW_PAGE_SIZE;
+    this.formService.getFormPreview(fid, offset, PREVIEW_PAGE_SIZE).subscribe({
+      next: page => {
+        this.loadingPages.delete(pageIdx);
+        if (this.activeFormId !== fid) return;
+        this.ingestPage(offset, page.questions, page.options);
+        this.updateWindow();
+        this.cdr.markForCheck();
+      },
+      error: () => this.loadingPages.delete(pageIdx)
+    });
   }
 
   onScroll(e: Event): void {
@@ -124,15 +172,21 @@ export class NavbarComponent implements OnInit, OnDestroy {
   }
 
   private updateWindow(): void {
-    const qs = this.selectedFormDetails?.questions ?? [];
-    this.totalHeight = qs.length * ROW_H;
-    if (!qs.length) { this.visibleQuestions = []; this.offsetY = 0; return; }
+    this.totalHeight = this.totalQuestions * ROW_H;
+    if (!this.totalQuestions) { this.visibleQuestions = []; this.offsetY = 0; return; }
     const start = Math.max(0, Math.floor(this.scrollTop / ROW_H) - OVERSCAN);
-    const end = Math.min(qs.length, start + Math.ceil(VIEW_H / ROW_H) + OVERSCAN * 2);
+    const end = Math.min(this.totalQuestions, start + Math.ceil(VIEW_H / ROW_H) + OVERSCAN * 2);
     this.offsetY = start * ROW_H;
-    const out: { idx: number; q: QuestionData; opts: OptionData[] }[] = [];
+    const out: RowView[] = [];
+    const firstPage = Math.floor(start / PREVIEW_PAGE_SIZE);
+    const lastPage = Math.floor((end - 1) / PREVIEW_PAGE_SIZE);
+    for (let p = firstPage; p <= lastPage; p++) this.ensurePage(p);
+    // Warm next page ahead when scrolling into the second half of a page
+    if (end - firstPage * PREVIEW_PAGE_SIZE > PREVIEW_PAGE_SIZE / 2) this.ensurePage(lastPage + 1);
     for (let i = start; i < end; i++) {
-      out.push({ idx: i, q: qs[i], opts: this.optionsByOrder.get(qs[i].order) ?? [] });
+      const pIdx = Math.floor(i / PREVIEW_PAGE_SIZE);
+      const q = this.pages.get(pIdx)?.[i - pIdx * PREVIEW_PAGE_SIZE] ?? null;
+      out.push({ idx: i, q, opts: q ? (this.optionsByOrder.get(q.order) ?? []) : [] });
     }
     this.visibleQuestions = out;
   }
@@ -143,10 +197,9 @@ export class NavbarComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape') { e.preventDefault(); this.closePreview(); return; }
     if (e.shiftKey && (e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J' || e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
-      const total = this.selectedFormDetails.questions.length;
-      if (!total) return;
+      if (!this.totalQuestions) return;
       const dir = (e.key === 'j' || e.key === 'J') ? 1 : -1;
-      this.currentQuestionIndex = Math.max(0, Math.min(total - 1, this.currentQuestionIndex + dir));
+      this.currentQuestionIndex = Math.max(0, Math.min(this.totalQuestions - 1, this.currentQuestionIndex + dir));
       const targetTop = Math.max(0, this.currentQuestionIndex * ROW_H - VIEW_H / 2);
       this.scrollTop = targetTop;
       if (this.viewport) this.viewport.nativeElement.scrollTop = targetTop;
@@ -156,6 +209,6 @@ export class NavbarComponent implements OnInit, OnDestroy {
   }
 
   closePreview(): void { this.preview.closePreview(); }
-  trackQ(_i: number, item: { idx: number; q: QuestionData }): string | number { return item.q.id || item.idx; }
+  trackQ(_i: number, item: RowView): number { return item.idx; }
   trackO(_i: number, o: OptionData): string | number { return o.id || o.option_id; }
 }

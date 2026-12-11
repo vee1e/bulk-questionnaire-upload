@@ -102,3 +102,42 @@ async def test_update_form_valid(client: httpx.AsyncClient, monkeypatch):
     body = resp.json()
     assert 'form' in body
     assert body['form']['formId'] == 'valid_form_1'
+
+
+@pytest.mark.asyncio
+async def test_get_form_preview_cached_and_evicted(client: httpx.AsyncClient, monkeypatch):
+    """Test GET /api/forms/<id>/preview returns slice, caches, and evicts on delete"""
+    form_id = '507f1f77bcf86cd799439011'
+    main._preview_cache_evict()
+    calls = 0
+
+    async def mock_preview(fid, offset=0, limit=100):
+        nonlocal calls
+        calls += 1
+        return {
+            "form": {"id": fid, "title": "Huge Form", "language": "en", "version": "1.0.0", "created_at": ""},
+            "questions": [{"id": "q1", "form_id": fid, "order": offset + 1, "title": "Q1", "view_sequence": 1, "input_type": 1}],
+            "options": [{"id": "o1", "form_id": fid, "order": offset + 1, "option_id": 1, "label": "Yes"}],
+            "questions_count": 40000,
+            "options_count": 10000,
+            "offset": offset,
+            "limit": limit,
+        }
+
+    monkeypatch.setattr(main.db_service, 'get_form_preview', mock_preview, raising=False)
+    r1 = await client.get(f'/api/forms/{form_id}/preview?offset=0&limit=100')
+    assert r1.status_code == 200
+    assert r1.json()['questions_count'] == 40000
+    assert calls == 1
+
+    # Second call hits server LRU cache
+    r2 = await client.get(f'/api/forms/{form_id}/preview?offset=0&limit=100')
+    assert r2.status_code == 200
+    assert calls == 1
+
+    # Delete evicts cached preview
+    await client.delete(f'/api/forms/{form_id}')
+    r3 = await client.get(f'/api/forms/{form_id}/preview?offset=0&limit=100')
+    assert r3.status_code == 200
+    assert calls == 2
+

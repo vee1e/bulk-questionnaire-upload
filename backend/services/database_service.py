@@ -82,17 +82,57 @@ class DatabaseService:
 
     async def get_questions_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
         try:
-            return [_to_public(d) for d in await questions_collection.find({"form_id": form_id}).to_list(length=None)]
+            proj = {"_id": 1, "form_id": 1, "order": 1, "title": 1, "view_sequence": 1, "input_type": 1}
+            return [_to_public(d) for d in await questions_collection.find({"form_id": form_id}, proj).batch_size(10000).to_list(length=None)]
         except Exception as e:
             logger.error("Error getting questions: %s", e)
             return []
 
     async def get_options_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
         try:
-            return [_to_public(d) for d in await options_collection.find({"form_id": form_id}).to_list(length=None)]
+            proj = {"_id": 1, "form_id": 1, "order": 1, "option_id": 1, "label": 1}
+            return [_to_public(d) for d in await options_collection.find({"form_id": form_id}, proj).batch_size(10000).to_list(length=None)]
         except Exception as e:
             logger.error("Error getting options: %s", e)
             return []
+
+    async def get_form_preview(self, form_id: str, offset: int = 0, limit: int = 100) -> Optional[Dict[str, Any]]:
+        try:
+            oid = ObjectId(form_id)
+        except Exception:
+            return None
+        try:
+            q_proj = {"_id": 1, "form_id": 1, "order": 1, "title": 1, "view_sequence": 1, "input_type": 1}
+            o_proj = {"_id": 1, "form_id": 1, "order": 1, "option_id": 1, "label": 1}
+            form_doc, q_count, o_count, q_docs = await asyncio.gather(
+                forms_collection.find_one({"_id": oid}),
+                questions_collection.count_documents({"form_id": form_id}),
+                options_collection.count_documents({"form_id": form_id}),
+                questions_collection.find({"form_id": form_id}, q_proj).sort("order", 1).skip(offset).limit(limit).to_list(length=limit),
+            )
+            if not form_doc:
+                return None
+            questions = [_to_public(d) for d in q_docs]
+            orders = [q["order"] for q in questions if "order" in q]
+            if orders:
+                o_docs = await options_collection.find(
+                    {"form_id": form_id, "order": {"$in": orders}}, o_proj
+                ).sort([("order", 1), ("option_id", 1)]).to_list(length=None)
+                options = [_to_public(d) for d in o_docs]
+            else:
+                options = []
+            return {
+                "form": _to_public(form_doc, is_form=True),
+                "questions": questions,
+                "options": options,
+                "questions_count": q_count,
+                "options_count": o_count,
+                "offset": offset,
+                "limit": limit,
+            }
+        except Exception as e:
+            logger.error("Error getting form preview: %s", e)
+            return None
 
     async def get_all_forms(self) -> List[Dict[str, Any]]:
         try:

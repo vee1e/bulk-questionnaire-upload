@@ -36,7 +36,9 @@ async def connect_to_mongo() -> None:
     await async_client.admin.command("ping")
     await asyncio.gather(
         questions_collection.create_index("form_id", background=True),
+        questions_collection.create_index([("form_id", 1), ("order", 1)], background=True),
         options_collection.create_index("form_id", background=True),
+        options_collection.create_index([("form_id", 1), ("order", 1), ("option_id", 1)], background=True),
         forms_collection.create_index([("created_at", -1)], background=True),
     )
     logger.info("Connected to MongoDB")

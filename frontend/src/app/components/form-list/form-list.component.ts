@@ -21,7 +21,7 @@ import { FormData } from '../../services/form.service';
       </div>
       <div *ngFor="let form of forms; trackBy: trackById" class="item"
            [class.loading]="loadingFormId === form.id" [class.previewed]="currentPreviewedFormId === form.id"
-           (click)="formClicked.emit(form)">
+           (mouseenter)="formHovered.emit(form)" (click)="formClicked.emit(form)">
         <div class="info">
           <mat-icon *ngIf="loadingFormId !== form.id">description</mat-icon>
           <mat-spinner *ngIf="loadingFormId === form.id" diameter="22"></mat-spinner>
@@ -59,6 +59,7 @@ export class FormListComponent {
   @Input() isDeletingAll = false;
   @Input() currentPreviewedFormId: string | null = null;
   @Output() formClicked = new EventEmitter<FormData>();
+  @Output() formHovered = new EventEmitter<FormData>();
   @Output() deleteForm = new EventEmitter<FormData>();
   @Output() exportForm = new EventEmitter<FormData>();
   @Output() updateForm = new EventEmitter<FormData>();

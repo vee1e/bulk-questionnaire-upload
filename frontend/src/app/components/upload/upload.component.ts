@@ -118,7 +118,7 @@ interface ParsedSummary { title: string; language: string; version: string; ques
 
         <app-form-list
           [forms]="filteredForms" [loadingFormId]="loadingFormId" [isDeletingAll]="isDeletingAll" [currentPreviewedFormId]="currentPreviewedFormId"
-          (formClicked)="showFormDetails($event)" (deleteForm)="deleteForm($event)" (exportForm)="exportFormAsJson($event)"
+          (formHovered)="prefetchForm($event)" (formClicked)="showFormDetails($event)" (deleteForm)="deleteForm($event)" (exportForm)="exportFormAsJson($event)"
           (updateForm)="onUpdateButtonClick($event)" (deleteAllForms)="confirmDeleteAllForms()">
         </app-form-list>
       </mat-card-content>
@@ -320,7 +320,12 @@ export class UploadComponent implements OnInit, OnChanges {
 
   loadForms(): void {
     this.formService.getAllForms().subscribe({
-      next: r => { this.parsedForms = r.forms; this.applySearch(); },
+      next: r => {
+        this.parsedForms = r.forms;
+        this.applySearch();
+        // Warm page 0 of the top 3 forms silently so even an instant click without hover opens in 0 ms
+        for (const f of r.forms.slice(0, 3)) this.formService.prefetchFormPreview(f.id);
+      },
       error: () => this.snackBar.open('Failed to refresh forms list', 'Close', { duration: 3000 })
     });
   }
@@ -330,31 +335,24 @@ export class UploadComponent implements OnInit, OnChanges {
     this.filteredForms = q ? this.parsedForms.filter(f => f.title?.toLowerCase().includes(q)) : this.parsedForms;
   }
 
-  showFormDetails(form: FormData): void {
-    this.loadingFormId = form.id; this.preview.setLoadingFormId(form.id);
-    this.formService.getFormById(form.id).subscribe({
-      next: res => { this.preview.setSelectedFormDetails(this.toFormDetails(res, form)); this.loadingFormId = null; },
-      error: () => { this.loadingFormId = null; this.preview.setLoadingFormId(null); }
-    });
+  prefetchForm(form: FormData): void {
+    this.formService.prefetchFormPreview(form.id);
   }
 
-  private toFormDetails(res: any, orig: FormData): any {
-    const def = Array.isArray(res) ? res[0] : null;
-    const l0 = Array.isArray(def?.language) ? def.language[0] : null;
-    const src: any[] = Array.isArray(l0?.question) ? l0.question : [];
-    const now = new Date().toISOString();
-    const questions: any[] = [], options: any[] = [];
-    for (let i = 0; i < src.length; i++) {
-      const q = src[i], ord = Number(q.order) || i + 1;
-      questions.push({ id: q._id || `q_${i}`, form_id: orig.id, order: ord, title: q.title || 'Untitled Question', view_sequence: Number(q.viewSequence) || i + 1, input_type: Number(q.input_type) || 1, created_at: now });
-      if (Array.isArray(q.answer_option)) {
-        for (let j = 0; j < q.answer_option.length; j++) {
-          const o = q.answer_option[j];
-          options.push({ id: o._id || `o_${j}`, form_id: orig.id, order: ord, option_id: Number(o._id) || 1, label: o.name || 'Untitled Option', created_at: now });
-        }
-      }
+  showFormDetails(form: FormData): void {
+    const cached = this.formService.getCachedPreview(form.id);
+    if (cached) {
+      this.loadingFormId = null;
+      this.preview.setLoadingFormId(null);
+      this.preview.setSelectedFormDetails(cached);
+      return;
     }
-    return { form: { id: orig.id, title: l0?.title || orig.title, language: l0?.lng || orig.language, version: def?.version || orig.version, created_at: orig.created_at }, questions, options, questions_count: questions.length, options_count: options.length };
+    this.loadingFormId = form.id;
+    this.preview.setLoadingFormId(form.id);
+    this.formService.getFormPreview(form.id).subscribe({
+      next: page => { this.preview.setSelectedFormDetails(page); this.loadingFormId = null; this.preview.setLoadingFormId(null); },
+      error: () => { this.loadingFormId = null; this.preview.setLoadingFormId(null); }
+    });
   }
 
   deleteForm(form: FormData): void {
