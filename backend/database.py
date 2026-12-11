@@ -31,12 +31,12 @@ if not MONGODB_URL:
     else:
         MONGODB_URL = f"mongodb://{host}/{DATABASE_NAME}"
 
-async_client = AsyncIOMotorClient(
-    MONGODB_URL,
-    tlsCAFile=certifi.where(),
-    maxPoolSize=50,
-    minPoolSize=5,
-)
+_client_kwargs = {"maxPoolSize": 50, "minPoolSize": 5}
+_url_lower = MONGODB_URL.lower()
+if _url_lower.startswith("mongodb+srv://") or "tls=true" in _url_lower or "ssl=true" in _url_lower:
+    _client_kwargs["tlsCAFile"] = certifi.where()
+
+async_client = AsyncIOMotorClient(MONGODB_URL, **_client_kwargs)
 database = async_client[DATABASE_NAME]
 
 forms_collection = database.forms
