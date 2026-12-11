@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter } from '@angular/core';
+import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
 import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
@@ -10,6 +10,7 @@ import { FormData } from '../../services/form.service';
 @Component({
   selector: 'app-form-list',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CommonModule,
     DatePipe,
@@ -32,7 +33,7 @@ import { FormData } from '../../services/form.service';
           {{isDeletingAll ? 'Deleting...' : 'Delete All Forms'}}
         </button>
       </div>
-      <div *ngFor="let form of forms" class="form-item"
+      <div *ngFor="let form of forms; trackBy: trackByFormId" class="form-item"
            [class.loading]="loadingFormId === form.id"
            [class.previewed]="currentPreviewedFormId === form.id"
            (click)="formClicked.emit(form)">
@@ -195,4 +196,8 @@ export class FormListComponent {
   @Output() exportForm = new EventEmitter<FormData>();
   @Output() updateForm = new EventEmitter<FormData>();
   @Output() deleteAllForms = new EventEmitter<void>();
+
+  trackByFormId(_index: number, form: FormData): string {
+    return form.id;
+  }
 }

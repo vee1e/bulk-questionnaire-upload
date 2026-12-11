@@ -93,4 +93,36 @@ describe('SchemaModalComponent', () => {
     component.onEscapeKey()
     expect(closedEmitted).toBe(false)
   })
+
+  it('virtualizes huge 40,000-question schemas and bounds inline JSON preview', () => {
+    const component = new SchemaModalComponent()
+    const questions = Array.from({ length: 40000 }, (_, i) => ({
+      order: String(i + 1),
+      title: `Question ${i + 1}`,
+      input_type: i < 2500 ? '2' : '1',
+      answer_option: i < 2500 ? [{ _id: '1', name: 'Yes' }, { _id: '2', name: 'No' }] : []
+    }))
+    component.schema = [{
+      version: '1.0.0',
+      question: questions,
+      language: [{ lng: 'en', title: 'Stress 40k', question: questions }],
+      syncStatus: { questions }
+    }]
+
+    expect(component.getFormQuestionsCount()).toBe(40000)
+    expect(component.getFormOptionsCount()).toBe(5000)
+    // Only the visible virtual window is rendered, never all 40,000 items
+    expect(component.visibleQuestions.length).toBeLessThan(25)
+    expect(component.visibleQuestions.length).toBeGreaterThan(0)
+    // Inline JSON preview is bounded rather than formatting 50MB
+    expect(component.isJsonTruncated).toBe(true)
+    const preview = component.formatJsonSchema()
+    expect(preview.length).toBeLessThan(30000)
+    expect(preview).toContain('more questions omitted')
+
+    // Filtering narrows the virtualized list accurately
+    component.applyFilter('39999')
+    expect(component.filteredQuestions.length).toBe(1)
+    expect(component.visibleQuestions[0].order).toBe('39999')
+  })
 })

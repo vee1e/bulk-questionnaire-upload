@@ -119,7 +119,7 @@ import { UploadStateService } from '../../services/upload-state.service';
               <mat-icon>stop</mat-icon>
             </button>
           </div>
-          <div class="selected-file" *ngFor="let file of selectedFiles; let i = index">
+          <div class="selected-file" *ngFor="let file of selectedFiles; let i = index; trackBy: trackByFile">
             <div class="file-info">
               <mat-icon>description</mat-icon>
               <span class="file-name" [title]="file.name">{{file.name}}</span>
@@ -141,11 +141,11 @@ import { UploadStateService } from '../../services/upload-state.service';
               </div>
             </div>
 
-            <!-- Detailed Error Messages -->
+            <!-- Detailed Error Messages (paginated for huge workbooks) -->
             <div *ngIf="validationResults[file.name] && validationResults[file.name].errors && validationResults[file.name].errors!.length > 0" class="validation-details">
               <div class="error-section">
-                <h5 class="error-title">Errors ({{validationResults[file.name].errors!.length}}):</h5>
-                <div class="validation-item error" *ngFor="let error of validationResults[file.name].errors">
+                <h5 class="error-title">Errors ({{validationResults[file.name].errors!.length | number}}):</h5>
+                <div class="validation-item error" *ngFor="let error of getVisibleErrors(file.name); trackBy: trackByIndex">
                   <div class="validation-header">
                     <span class="validation-type">{{getErrorTypeLabel(error.type)}}</span>
                     <span class="validation-location">{{error.location}}</span>
@@ -154,17 +154,21 @@ import { UploadStateService } from '../../services/upload-state.service';
                   </div>
                   <div class="validation-message">{{error.message}}</div>
                 </div>
+                <button *ngIf="validationResults[file.name].errors!.length > getIssueLimit(file.name, 'errors')"
+                        mat-button color="warn" (click)="showMoreIssues(file.name, 'errors')">
+                  Show 50 more ({{validationResults[file.name].errors!.length - getIssueLimit(file.name, 'errors') | number}} remaining)
+                </button>
               </div>
             </div>
 
-            <!-- Detailed Warning Messages -->
+            <!-- Detailed Warning Messages (paginated for huge workbooks) -->
             <div *ngIf="validationResults[file.name] && validationResults[file.name].warnings && validationResults[file.name].warnings!.length > 0" class="validation-details">
               <div class="warning-section">
                 <h5 class="warning-title">
                   <mat-icon class="warning-icon">warning</mat-icon>
-                  Warnings ({{validationResults[file.name].warnings!.length}}):
+                  Warnings ({{validationResults[file.name].warnings!.length | number}}):
                 </h5>
-                <div class="validation-item warning" *ngFor="let warning of validationResults[file.name].warnings">
+                <div class="validation-item warning" *ngFor="let warning of getVisibleWarnings(file.name); trackBy: trackByIndex">
                   <div class="validation-header">
                     <span class="validation-type">{{getWarningTypeLabel(warning.type)}}</span>
                     <span class="validation-location">{{warning.location}}</span>
@@ -173,20 +177,24 @@ import { UploadStateService } from '../../services/upload-state.service';
                   </div>
                   <div class="validation-message">{{warning.message}}</div>
                 </div>
+                <button *ngIf="validationResults[file.name].warnings!.length > getIssueLimit(file.name, 'warnings')"
+                        mat-button color="accent" (click)="showMoreIssues(file.name, 'warnings')">
+                  Show 50 more ({{validationResults[file.name].warnings!.length - getIssueLimit(file.name, 'warnings') | number}} remaining)
+                </button>
               </div>
             </div>
           </div>
         </div>
 
         <!-- Parsed Results Display -->
-        <div *ngIf="getParsedResultKeys().length > 0" class="parsed-results">
+        <div *ngIf="parsedResultKeys.length > 0" class="parsed-results">
           <div class="parsed-results-header">
             <h3>
               <mat-icon class="schema-header-icon">description</mat-icon>
               Parsed Schemas (Parse Only - Not Saved)
             </h3>
           </div>
-          <div class="parsed-file" *ngFor="let fileName of getParsedResultKeys()">
+          <div class="parsed-file" *ngFor="let fileName of parsedResultKeys; trackBy: trackByKey">
             <div class="parsed-file-info">
               <mat-icon>description</mat-icon>
               <span class="file-name" [title]="fileName">{{fileName}}</span>
@@ -196,26 +204,26 @@ import { UploadStateService } from '../../services/upload-state.service';
               </span>
             </div>
             
-            <!-- Success Display -->
+            <!-- Success Display (O(1) cached summary bindings) -->
             <div *ngIf="parsedResults[fileName].valid !== false" class="parsed-details">
               <div class="schema-summary">
                 <div class="schema-item">
                   <strong>Title:</strong> 
-                  <span class="title-text" [title]="getFormTitle(parsedResults[fileName])">
-                    {{getFormTitle(parsedResults[fileName])}}
+                  <span class="title-text" [title]="parsedSummaries[fileName].title">
+                    {{parsedSummaries[fileName].title}}
                   </span>
                 </div>
                 <div class="schema-item">
-                  <strong>Language:</strong> {{getFormLanguage(parsedResults[fileName])}}
+                  <strong>Language:</strong> {{parsedSummaries[fileName].language}}
                 </div>
                 <div class="schema-item">
-                  <strong>Questions:</strong> {{getFormQuestionsCount(parsedResults[fileName])}}
+                  <strong>Questions:</strong> {{parsedSummaries[fileName].questionsCount | number}}
                 </div>
                 <div class="schema-item">
-                  <strong>Options:</strong> {{getFormOptionsCount(parsedResults[fileName])}}
+                  <strong>Options:</strong> {{parsedSummaries[fileName].optionsCount | number}}
                 </div>
                 <div class="schema-item">
-                  <strong>Version:</strong> {{getFormVersion(parsedResults[fileName])}}
+                  <strong>Version:</strong> {{parsedSummaries[fileName].version}}
                 </div>
               </div>
               <div class="schema-actions">
@@ -240,11 +248,11 @@ import { UploadStateService } from '../../services/upload-state.service';
                 </div>
               </div>
 
-              <!-- Detailed Validation Errors (same format as validation endpoint) -->
+              <!-- Detailed Validation Errors (paginated) -->
               <div *ngIf="parsedResults[fileName].errors && parsedResults[fileName].errors.length > 0" class="validation-details">
                 <div class="error-section">
-                  <h5 class="error-title">Errors ({{parsedResults[fileName].errors.length}}):</h5>
-                  <div class="validation-item error" *ngFor="let error of parsedResults[fileName].errors">
+                  <h5 class="error-title">Errors ({{parsedResults[fileName].errors.length | number}}):</h5>
+                  <div class="validation-item error" *ngFor="let error of getVisibleParsedErrors(fileName); trackBy: trackByIndex">
                     <div class="validation-header">
                       <span class="validation-type">{{getErrorTypeLabel(error.type)}}</span>
                       <span class="validation-location">{{error.location}}</span>
@@ -253,17 +261,21 @@ import { UploadStateService } from '../../services/upload-state.service';
                     </div>
                     <div class="validation-message">{{error.message}}</div>
                   </div>
+                  <button *ngIf="parsedResults[fileName].errors.length > getIssueLimit(fileName, 'parsedErrors')"
+                          mat-button color="warn" (click)="showMoreIssues(fileName, 'parsedErrors')">
+                    Show 50 more ({{parsedResults[fileName].errors.length - getIssueLimit(fileName, 'parsedErrors') | number}} remaining)
+                  </button>
                 </div>
               </div>
 
-              <!-- Detailed Validation Warnings -->
+              <!-- Detailed Validation Warnings (paginated) -->
               <div *ngIf="parsedResults[fileName].warnings && parsedResults[fileName].warnings.length > 0" class="validation-details">
                 <div class="warning-section">
                   <h5 class="warning-title">
                     <mat-icon class="warning-icon">warning</mat-icon>
-                    Warnings ({{parsedResults[fileName].warnings.length}}):
+                    Warnings ({{parsedResults[fileName].warnings.length | number}}):
                   </h5>
-                  <div class="validation-item warning" *ngFor="let warning of parsedResults[fileName].warnings">
+                  <div class="validation-item warning" *ngFor="let warning of getVisibleParsedWarnings(fileName); trackBy: trackByIndex">
                     <div class="validation-header">
                       <span class="validation-type">{{getWarningTypeLabel(warning.type)}}</span>
                       <span class="validation-location">{{warning.location}}</span>
@@ -272,6 +284,10 @@ import { UploadStateService } from '../../services/upload-state.service';
                     </div>
                     <div class="validation-message">{{warning.message}}</div>
                   </div>
+                  <button *ngIf="parsedResults[fileName].warnings.length > getIssueLimit(fileName, 'parsedWarnings')"
+                          mat-button color="accent" (click)="showMoreIssues(fileName, 'parsedWarnings')">
+                    Show 50 more ({{parsedResults[fileName].warnings.length - getIssueLimit(fileName, 'parsedWarnings') | number}} remaining)
+                  </button>
                 </div>
               </div>
               
@@ -1110,6 +1126,10 @@ export class UploadComponent implements OnInit, OnChanges {
   @Input() searchQuery: string = '';
   validationResults: { [key: string]: FormValidation } = {};
   parsedResults: { [key: string]: any } = {};
+  parsedSummaries: { [key: string]: { title: string; language: string; version: string; questionsCount: number; optionsCount: number } } = {};
+  parsedResultKeys: string[] = [];
+  private issueLimits: { [key: string]: number } = {};
+  private readonly defaultIssuePageSize = 50;
   validationProgress = { current: 0, total: 0 };
   uploadProgress = { current: 0, total: 0 };
   deleteProgress = { current: 0, total: 0 };
@@ -1222,7 +1242,10 @@ export class UploadComponent implements OnInit, OnChanges {
     if (excelFiles.length > 0) {
       this.selectedFiles = [...this.selectedFiles, ...excelFiles];
       this.validationResults = {};
-      this.parsedResults = {}; // Clear previous parsed results
+      this.parsedResults = {};
+      this.parsedSummaries = {};
+      this.parsedResultKeys = [];
+      this.issueLimits = {};
       this.allValid = false;
     }
   }
@@ -1232,7 +1255,10 @@ export class UploadComponent implements OnInit, OnChanges {
     this.selectedFiles = [...this.selectedFiles, ...files];
     this.validationProgress = { current: 0, total: 0 };
     this.validationResults = {};
-    this.parsedResults = {}; // Clear previous parsed results
+    this.parsedResults = {};
+    this.parsedSummaries = {};
+    this.parsedResultKeys = [];
+    this.issueLimits = {};
     this.allValid = false;
   }
 
@@ -1468,6 +1494,11 @@ export class UploadComponent implements OnInit, OnChanges {
   }
 
   private saveUploadState() {
+    const compactValidation: Record<string, { valid: boolean; message: string }> = {};
+    for (const key of Object.keys(this.validationResults)) {
+      const r = this.validationResults[key];
+      compactValidation[key] = { valid: r.valid, message: r.message };
+    }
     this.uploadStateService.saveUploadState({
       isUploading: this.isUploading,
       uploadPaused: this.uploadPaused,
@@ -1481,7 +1512,7 @@ export class UploadComponent implements OnInit, OnChanges {
       processedFiles: this.processedFiles,
       currentUploadIndex: this.currentUploadIndex,
       uploadProgress: this.uploadProgress,
-      validationResults: this.validationResults,
+      validationResults: compactValidation,
       allValid: this.allValid
     });
   }
@@ -1555,7 +1586,7 @@ export class UploadComponent implements OnInit, OnChanges {
     if (event) event.stopPropagation();
     this.formService.getFormById(form.id).subscribe({
       next: (details) => {
-        const json = JSON.stringify(details, null, 2);
+        const json = this.serializeSchemaForExport(details);
         const blob = new Blob([json], { type: 'application/json' });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1746,19 +1777,21 @@ export class UploadComponent implements OnInit, OnChanges {
     if (this.selectedFiles.length === 0) return;
     this.isParsing = true;
     this.validationResults = {};
-    this.parsedResults = {}; // Clear previous parsed results
+    this.parsedResults = {};
+    this.parsedSummaries = {};
+    this.parsedResultKeys = [];
+    this.issueLimits = {};
     this.parseProgress = { current: 0, total: this.selectedFiles.length };
     let parsed = 0;
     this.selectedFiles.forEach(file => {
       this.formService.parseFile(file).subscribe({
         next: (result) => {
-          this.parsedResults[file.name] = result;
+          this.setParsedResult(file.name, result);
           parsed++;
           this.parseProgress.current = parsed;
           if (parsed === this.selectedFiles.length) {
             this.isParsing = false;
             this.selectedFiles = [];
-            this.loadForms(); // Reload forms to show parsed results
           }
         },
         error: (error: any) => {
@@ -1794,7 +1827,7 @@ export class UploadComponent implements OnInit, OnChanges {
               
               // Extract validation errors and warnings if present
               if (errorDetail.errors && Array.isArray(errorDetail.errors)) {
-                this.parsedResults[file.name] = {
+                this.setParsedResult(file.name, {
                   valid: false,
                   message: errorMessage,
                   error_type: errorType,
@@ -1802,16 +1835,15 @@ export class UploadComponent implements OnInit, OnChanges {
                   warnings: errorDetail.warnings || [],
                   file_name: errorDetail.file_name || file.name,
                   timestamp: new Date().toISOString()
-                };
+                });
                 
                 parsed++;
                 this.parseProgress.current = parsed;
                 if (parsed === this.selectedFiles.length) {
                   this.isParsing = false;
                   this.selectedFiles = [];
-                  this.loadForms();
                 }
-                return; // Exit early since we've handled the structured validation errors
+                return;
               }
             } else if (typeof error.error === 'string') {
               errorMessage = error.error;
@@ -1852,7 +1884,7 @@ export class UploadComponent implements OnInit, OnChanges {
             suggestions = ['Please try uploading the file again'];
           }
 
-          this.parsedResults[file.name] = {
+          this.setParsedResult(file.name, {
             valid: false,
             message: errorMessage,
             error_type: errorType,
@@ -1865,7 +1897,7 @@ export class UploadComponent implements OnInit, OnChanges {
             warnings: [],
             file_name: file.name,
             timestamp: new Date().toISOString()
-          };
+          });
 
           // Show user-friendly error notification
           let snackBarMessage = `Failed to parse ${file.name}`;
@@ -1905,22 +1937,88 @@ export class UploadComponent implements OnInit, OnChanges {
           if (parsed === this.selectedFiles.length) {
             this.isParsing = false;
             this.selectedFiles = [];
-            this.loadForms(); // Reload forms to show parsed results
           }
         }
       });
     });
   }
 
+  private setParsedResult(fileName: string, result: any): void {
+    this.parsedResults[fileName] = result;
+    this.parsedSummaries[fileName] = {
+      title: this.getFormTitle(result),
+      language: this.getFormLanguage(result),
+      version: this.getFormVersion(result),
+      questionsCount: this.getFormQuestionsCount(result),
+      optionsCount: this.getFormOptionsCount(result)
+    };
+    this.parsedResultKeys = Object.keys(this.parsedResults);
+  }
+
+  getIssueLimit(fileName: string, kind: string): number {
+    return this.issueLimits[`${fileName}:${kind}`] ?? this.defaultIssuePageSize;
+  }
+
+  showMoreIssues(fileName: string, kind: string): void {
+    const key = `${fileName}:${kind}`;
+    this.issueLimits[key] = (this.issueLimits[key] ?? this.defaultIssuePageSize) + this.defaultIssuePageSize;
+  }
+
+  getVisibleErrors(fileName: string): ValidationError[] {
+    const list = this.validationResults[fileName]?.errors;
+    if (!list) return [];
+    const limit = this.getIssueLimit(fileName, 'errors');
+    return list.length <= limit ? list : list.slice(0, limit);
+  }
+
+  getVisibleWarnings(fileName: string): ValidationWarning[] {
+    const list = this.validationResults[fileName]?.warnings;
+    if (!list) return [];
+    const limit = this.getIssueLimit(fileName, 'warnings');
+    return list.length <= limit ? list : list.slice(0, limit);
+  }
+
+  getVisibleParsedErrors(fileName: string): any[] {
+    const list = this.parsedResults[fileName]?.errors;
+    if (!list) return [];
+    const limit = this.getIssueLimit(fileName, 'parsedErrors');
+    return list.length <= limit ? list : list.slice(0, limit);
+  }
+
+  getVisibleParsedWarnings(fileName: string): any[] {
+    const list = this.parsedResults[fileName]?.warnings;
+    if (!list) return [];
+    const limit = this.getIssueLimit(fileName, 'parsedWarnings');
+    return list.length <= limit ? list : list.slice(0, limit);
+  }
+
+  trackByFile(_index: number, file: File): string {
+    return `${file.name}:${file.size}:${file.lastModified}`;
+  }
+
+  trackByKey(_index: number, key: string): string {
+    return key;
+  }
+
+  trackByIndex(index: number): number {
+    return index;
+  }
+
+  private serializeSchemaForExport(schema: any): string {
+    const qCount = this.getFormQuestionsCount(schema);
+    // Avoid 50MB+ pretty-printing main-thread hangs on large workbooks
+    return qCount > 500 ? JSON.stringify(schema) : JSON.stringify(schema, null, 2);
+  }
+
   downloadParsedSchema(fileName: string) {
     const schema = this.parsedResults[fileName];
     if (schema) {
-      const json = JSON.stringify(schema, null, 2);
+      const json = this.serializeSchemaForExport(schema);
       const blob = new Blob([json], { type: 'application/json' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${fileName.replace('.xlsx', '')}-parsed-schema.json`;
+      a.download = `${fileName.replace(/\.xlsx?$/i, '')}-parsed-schema.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -2107,32 +2205,36 @@ export class UploadComponent implements OnInit, OnChanges {
     if (formDef.language && Array.isArray(formDef.language) && formDef.language.length > 0) {
       const langConfig = formDef.language[0];
       if (langConfig.question && Array.isArray(langConfig.question)) {
-        langConfig.question.forEach((q: any, index: number) => {
-          // Convert to expected question format
+        const now = new Date().toISOString();
+        const src = langConfig.question;
+        for (let index = 0; index < src.length; index++) {
+          const q = src[index];
+          const orderNum = Number(q.order) || index + 1;
           questions.push({
             id: q._id || `q_${index}`,
             form_id: originalForm.id,
-            order: parseInt(q.order) || index + 1,
+            order: orderNum,
             title: q.title || 'Untitled Question',
-            view_sequence: parseInt(q.viewSequence) || index + 1,
-            input_type: parseInt(q.input_type) || 1,
-            created_at: new Date().toISOString()
+            view_sequence: Number(q.viewSequence) || index + 1,
+            input_type: Number(q.input_type) || 1,
+            created_at: now
           });
 
-          // Extract options
-          if (q.answer_option && Array.isArray(q.answer_option)) {
-            q.answer_option.forEach((opt: any) => {
+          const opts = q.answer_option;
+          if (opts && Array.isArray(opts) && opts.length > 0) {
+            for (let j = 0; j < opts.length; j++) {
+              const opt = opts[j];
               options.push({
-                id: opt._id || `opt_${opt._id}`,
+                id: opt._id || `opt_${j}`,
                 form_id: originalForm.id,
-                order: parseInt(q.order) || index + 1,
-                option_id: parseInt(opt._id) || 1,
+                order: orderNum,
+                option_id: Number(opt._id) || 1,
                 label: opt.name || 'Untitled Option',
-                created_at: new Date().toISOString()
+                created_at: now
               });
-            });
+            }
           }
-        });
+        }
       }
     }
 
@@ -2160,7 +2262,7 @@ export class UploadComponent implements OnInit, OnChanges {
 
   copySchemaToClipboard(): void {
     if (this.selectedSchema) {
-      const json = JSON.stringify(this.selectedSchema, null, 2);
+      const json = this.serializeSchemaForExport(this.selectedSchema);
       navigator.clipboard.writeText(json).then(() => {
         this.snackBar.open('Schema copied to clipboard!', 'Close', {
           duration: 3000,
@@ -2178,12 +2280,12 @@ export class UploadComponent implements OnInit, OnChanges {
 
   downloadSchemaFromModal(): void {
     if (this.selectedSchema) {
-      const json = JSON.stringify(this.selectedSchema, null, 2);
+      const json = this.serializeSchemaForExport(this.selectedSchema);
       const blob = new Blob([json], { type: 'application/json' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${this.selectedSchemaFileName.replace('.xlsx', '')}-parsed-schema.json`;
+      a.download = `${this.selectedSchemaFileName.replace(/\.xlsx?$/i, '')}-parsed-schema.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

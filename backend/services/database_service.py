@@ -119,7 +119,7 @@ class DatabaseService:
     async def get_questions_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
         """Get all questions for a form."""
         try:
-            questions = await questions_collection.find({"form_id": form_id}).to_list(length=10000)
+            questions = await questions_collection.find({"form_id": form_id}).to_list(length=None)
             for question in questions:
                 question["id"] = str(question["_id"])
                 del question["_id"]
@@ -131,7 +131,7 @@ class DatabaseService:
     async def get_options_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
         """Get all options for a form."""
         try:
-            options = await options_collection.find({"form_id": form_id}).to_list(length=10000)
+            options = await options_collection.find({"form_id": form_id}).to_list(length=None)
             for option in options:
                 option["id"] = str(option["_id"])
                 del option["_id"]
