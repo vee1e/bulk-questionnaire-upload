@@ -4,11 +4,9 @@ gunicorn
 python-multipart==0.0.20
 python-calamine>=0.10.0
 orjson>=3.10.0
-openpyxl>=3.1.5
 pydantic
 python-dotenv==1.0.0
 certifi
 motor==3.6.0
 pymongo==4.9.2
-xlrd==2.0.1
 slowapi==0.1.9

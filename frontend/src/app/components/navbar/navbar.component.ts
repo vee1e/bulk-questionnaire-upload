@@ -1,103 +1,48 @@
-import { Component, OnInit, OnDestroy, HostListener } from '@angular/core';
+import { Component, OnInit, OnDestroy, HostListener, ChangeDetectionStrategy, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
-import { FormPreviewService } from '../../services/form-preview.service';
-import { FormDetails, OptionData } from '../../services/form.service';
 import { Subscription } from 'rxjs';
+import { FormPreviewService } from '../../services/form-preview.service';
+import { FormDetails, OptionData, QuestionData } from '../../services/form.service';
+
+const ROW_H = 104;
+const VIEW_H = 380;
+const OVERSCAN = 5;
 
 @Component({
   selector: 'app-navbar',
   standalone: true,
-  imports: [
-    CommonModule,
-    MatToolbarModule,
-    MatIconModule,
-    MatButtonModule
-  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [CommonModule, MatToolbarModule, MatIconModule, MatButtonModule],
   template: `
     <mat-toolbar class="navbar">
-      <div class="navbar-brand center-navbar">
-        <mat-icon class="brand-icon">description</mat-icon>
-        <span>mForm Bulk Upload</span>
-      </div>
-
-      <div class="navbar-actions" *ngIf="selectedFormDetails">
-        <div class="keyboard-shortcuts">
-          <span class="shortcut-hint">Shift+J/K: forms • Ctrl+Shift+J/K: questions • Esc: exit</span>
-        </div>
-        <button mat-icon-button (click)="closePreview()" class="close-preview-btn">
-          <mat-icon>close</mat-icon>
-        </button>
+      <div class="brand"><mat-icon>description</mat-icon><span>mForm Bulk Upload</span></div>
+      <div class="acts" *ngIf="selectedFormDetails">
+        <span class="hint">Shift+J/K: forms &bull; Ctrl+Shift+J/K: questions &bull; Esc: exit</span>
+        <button mat-icon-button (click)="closePreview()"><mat-icon>close</mat-icon></button>
       </div>
     </mat-toolbar>
 
-    <!-- Backdrop to block background interaction when preview is open -->
-    <div class="form-preview-backdrop"
-         *ngIf="selectedFormDetails"
-         (click)="closePreview()"></div>
-
-    <!-- Form Preview Panel -->
-    <div class="form-preview-panel"
-         [class.open]="selectedFormDetails"
-         *ngIf="selectedFormDetails">
-
-      <!-- Form Details -->
-      <div class="preview-content">
-        <div class="preview-header">
-          <h2>{{selectedFormDetails.form.title}}</h2>
-          <div class="form-meta">
-            <span>{{selectedFormDetails.form.language}} • {{selectedFormDetails.form.version}} • {{selectedFormDetails.form.created_at | date:'short'}}</span>
-          </div>
-        </div>
-
-        <div class="preview-body">
-          <div class="form-info-section">
-            <h3>Form Information</h3>
-            <div class="info-grid">
-              <div class="info-item">
-                <strong>Language:</strong> {{selectedFormDetails.form.language}}
+    <div class="backdrop" *ngIf="selectedFormDetails" (click)="closePreview()"></div>
+    <div class="panel" *ngIf="selectedFormDetails">
+      <div class="hdr">
+        <h2>{{selectedFormDetails.form.title}}</h2>
+        <p>{{selectedFormDetails.form.language}} &bull; {{selectedFormDetails.form.version}} &bull; {{selectedFormDetails.questions_count | number}} questions &bull; {{selectedFormDetails.options_count | number}} options</p>
+      </div>
+      <div #viewport class="q-viewport" (scroll)="onScroll($event)">
+        <div class="spacer" [style.height.px]="totalHeight">
+          <div class="window" [style.transform]="'translateY(' + offsetY + 'px)'">
+            <div *ngFor="let item of visibleQuestions; trackBy: trackQ" class="q-item" [class.active]="item.idx === currentQuestionIndex">
+              <div class="q-top">
+                <span class="num">{{item.idx + 1}}</span>
+                <h4 [title]="item.q.title">{{item.q.title}}</h4>
+                <span class="pill">Type {{item.q.input_type}} &bull; Order {{item.q.order}}</span>
               </div>
-              <div class="info-item">
-                <strong>Version:</strong> {{selectedFormDetails.form.version}}
-              </div>
-              <div class="info-item">
-                <strong>Created:</strong> {{selectedFormDetails.form.created_at | date:'medium'}}
-              </div>
-              <div class="info-item">
-                <strong>Questions:</strong> {{selectedFormDetails.questions_count}}
-              </div>
-              <div class="info-item">
-                <strong>Options:</strong> {{selectedFormDetails.options_count}}
-              </div>
-            </div>
-          </div>
-
-          <div class="questions-section">
-            <h3>Questions ({{selectedFormDetails.questions.length}})</h3>
-            <div class="questions-list">
-              <div *ngFor="let question of selectedFormDetails.questions; let i = index" class="question-item" [attr.data-question-index]="i" [class.current-question]="i === currentQuestionIndex">
-                <div class="question-header">
-                  <span class="question-number">{{i + 1}}</span>
-                  <h4>{{question.title}}</h4>
-                  <span class="question-type">{{question.input_type}}</span>
-                </div>
-                <div class="question-details">
-                  <p><strong>Order:</strong> {{question.order}}</p>
-                  <p><strong>View Sequence:</strong> {{question.view_sequence}}</p>
-                </div>
-
-                <div *ngIf="getQuestionOptions(question.id).length > 0" class="question-options">
-                  <h5>Options ({{getQuestionOptions(question.id).length}})</h5>
-                  <div class="options-list">
-                    <div *ngFor="let option of getQuestionOptions(question.id)" class="option-item">
-                      <span class="option-id">{{option.option_id}}</span>
-                      <span class="option-label">{{option.label}}</span>
-                      <span class="option-order">Order: {{option.order}}</span>
-                    </div>
-                  </div>
-                </div>
+              <div class="opts" *ngIf="item.opts.length > 0">
+                <span class="opt" *ngFor="let o of item.opts.slice(0, 6); trackBy: trackO"><strong>{{o.option_id}}:</strong> {{o.label}}</span>
+                <span class="more" *ngIf="item.opts.length > 6">+{{item.opts.length - 6}} more</span>
               </div>
             </div>
           </div>
@@ -106,408 +51,111 @@ import { Subscription } from 'rxjs';
     </div>
   `,
   styles: [`
-    .navbar {
-      background: rgba(0, 0, 0, 0.8);
-      backdrop-filter: blur(10px);
-      color: white;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-      z-index: 1000;
-      position: relative;
-      display: flex;
-      justify-content: flex-end;
-      align-items: center;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-      padding: 0 1rem;
-    }
-
-    .navbar-brand {
-      position: absolute;
-      left: 0;
-      right: 0;
-      top: 0;
-      bottom: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      font-size: 1.2rem;
-      font-weight: 500;
-      pointer-events: none;
-    }
-
-    .center-navbar {
-      display: flex;
-    }
-
-    .brand-icon {
-      font-size: 24px;
-      width: 24px;
-      height: 24px;
-      color: #ffffff;
-    }
-
-    .navbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 1rem;
-      position: relative;
-      z-index: 2;
-    }
-
-    .keyboard-shortcuts {
-      .shortcut-hint {
-        font-size: 0.75rem;
-        color: rgba(255, 255, 255, 0.6);
-        background: rgba(255, 255, 255, 0.1);
-        padding: 0.25rem 0.5rem;
-        border-radius: 4px;
-        font-family: 'Inter', sans-serif;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-      }
-    }
-
-    .close-preview-btn {
-      background: rgba(255, 255, 255, 0.1);
-      color: #ffffff;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 40px;
-      height: 40px;
-      line-height: 1;
-
-      ::ng-deep .mat-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 24px;
-        height: 24px;
-        font-size: 24px;
-        line-height: 1;
-        margin: 0;
-      }
-
-      &:hover {
-        background: rgba(255, 255, 255, 0.2);
-      }
-    }
-
-    .form-preview-backdrop {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background: rgba(0, 0, 0, 0.75);
-      backdrop-filter: blur(6px);
-      z-index: 998;
-      animation: fadeIn 0.3s ease;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-
-    .form-preview-panel {
-      position: fixed;
-      top: 80px;
-      left: 2rem;
-      right: 2rem;
-      height: 60vh;
-      background: #1a1a1a;
-      color: white;
-      border: 2px solid #ffffff;
-      border-radius: 12px;
-      box-shadow: 0 12px 40px rgba(0,0,0,0.8), 0 4px 16px rgba(255, 255, 255, 0.2);
-      margin: 22px;
-      z-index: 999;
-      transform: translateY(-120%);
-      transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-      overflow: hidden;
-      backdrop-filter: blur(20px);
-
-      &.open {
-        transform: translateY(0);
-      }
-
-      &::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 2px;
-        background: linear-gradient(90deg, #ffffff, #e0e0e0, #ffffff);
-        z-index: 1;
-        border-radius: 12px 12px 0 0;
-      }
-    }
-
-    .preview-content {
-      padding: 2rem;
-      height: 100%;
-      overflow-y: auto;
-      position: relative;
-      z-index: 2;
-    }
-
-    .preview-header {
-      margin-bottom: 2rem;
-      padding-bottom: 1rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-
-      h2 {
-        margin: 0 0 0.5rem 0;
-        color: white;
-        font-size: 1.5rem;
-        font-weight: 500;
-      }
-
-      .form-meta {
-        color: rgba(255, 255, 255, 0.7);
-        font-size: 0.9rem;
-      }
-    }
-
-    .preview-body {
-      .form-info-section {
-        margin-bottom: 2rem;
-        padding: 1rem;
-        background: rgba(255, 255, 255, 0.05);
-        border-radius: 8px;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-
-        h3 {
-          margin: 0 0 1rem;
-          color: white;
-          font-size: 1.2rem;
-          font-weight: 500;
-        }
-
-        .info-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-          gap: 1rem;
-
-          .info-item {
-            padding: 0.5rem;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 4px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-
-            strong {
-              display: block;
-              margin-bottom: 0.25rem;
-              color: rgba(255, 255, 255, 0.8);
-              font-size: 0.875rem;
-            }
-          }
-        }
-      }
-
-      .questions-section {
-        h3 {
-          margin: 0 0 1rem;
-          color: white;
-          font-size: 1.2rem;
-          font-weight: 500;
-        }
-
-        .questions-list {
-          .question-item {
-            margin-bottom: 1rem;
-            padding: 1rem;
-            background: rgba(255, 255, 255, 0.05);
-            border-radius: 8px;
-            border-left: 3px solid #ffffff;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-
-            &.current-question {
-              border: 2px solid #ffffff;
-              background: rgba(255, 255, 255, 0.1);
-            }
-
-            .question-header {
-              display: flex;
-              align-items: center;
-              gap: 1rem;
-              margin-bottom: 0.5rem;
-
-              .question-number {
-                background: #ffffff;
-                color: #000000;
-                width: 24px;
-                height: 24px;
-                border-radius: 50%;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                font-size: 0.75rem;
-                font-weight: bold;
-              }
-
-              h4 {
-                margin: 0;
-                color: white;
-                font-size: 1rem;
-                font-weight: 500;
-                flex: 1;
-              }
-
-              .question-type {
-                padding: 0.25rem 0.5rem;
-                background: rgba(255, 255, 255, 0.1);
-                border-radius: 4px;
-                font-size: 0.75rem;
-                font-weight: 500;
-                color: rgba(255, 255, 255, 0.8);
-                border: 1px solid rgba(255, 255, 255, 0.2);
-              }
-            }
-
-            .question-details {
-              margin-bottom: 0.5rem;
-
-              p {
-                margin: 0.25rem 0;
-                color: rgba(255, 255, 255, 0.7);
-                font-size: 0.875rem;
-
-                strong {
-                  color: rgba(255, 255, 255, 0.9);
-                }
-              }
-            }
-
-            .question-options {
-              margin-top: 0.5rem;
-
-              h5 {
-                margin: 0 0 0.5rem;
-                color: rgba(255, 255, 255, 0.8);
-                font-size: 0.875rem;
-              }
-
-              .options-list {
-                .option-item {
-                  display: flex;
-                  align-items: center;
-                  gap: 0.5rem;
-                  margin-bottom: 0.25rem;
-                  padding: 0.25rem 0.5rem;
-                  background: rgba(255, 255, 255, 0.05);
-                  border-radius: 4px;
-                  border: 1px solid rgba(255, 255, 255, 0.1);
-
-                  .option-id {
-                    background: rgba(255, 255, 255, 0.2);
-                    color: white;
-                    padding: 0.125rem 0.375rem;
-                    border-radius: 3px;
-                    font-size: 0.75rem;
-                    font-weight: bold;
-                    min-width: 20px;
-                    text-align: center;
-                  }
-
-                  .option-label {
-                    flex: 1;
-                    color: white;
-                    font-size: 0.875rem;
-                  }
-
-                  .option-order {
-                    font-size: 0.75rem;
-                    color: rgba(255, 255, 255, 0.5);
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
+    .navbar { background: rgba(0,0,0,0.85); color: #fff; position: relative; display: flex; justify-content: flex-end; border-bottom: 1px solid rgba(255,255,255,0.2); z-index: 1000; }
+    .brand { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 0.5rem; font-size: 1.2rem; pointer-events: none; }
+    .acts { display: flex; align-items: center; gap: 0.75rem; z-index: 2; }
+    .hint { font-size: 0.75rem; color: rgba(255,255,255,0.65); background: rgba(255,255,255,0.08); padding: 4px 8px; border-radius: 4px; }
+    .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.75); backdrop-filter: blur(5px); z-index: 998; }
+    .panel { position: fixed; top: 80px; left: 2rem; right: 2rem; max-height: 75vh; background: #141418; color: #fff; border: 1px solid rgba(255,255,255,0.3); border-radius: 12px; padding: 1.5rem; z-index: 999; display: flex; flex-direction: column; gap: 1rem; }
+    .hdr { border-bottom: 1px solid rgba(255,255,255,0.15); padding-bottom: 0.75rem; }
+    .hdr h2 { margin: 0 0 0.25rem; font-size: 1.35rem; }
+    .hdr p { margin: 0; color: rgba(255,255,255,0.7); font-size: 0.85rem; }
+    .q-viewport { height: 380px; overflow-y: auto; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 0 0.75rem; contain: strict; }
+    .spacer { position: relative; width: 100%; }
+    .window { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
+    .q-item { height: 96px; margin: 8px 0; padding: 0.6rem 0.75rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; overflow: hidden; box-sizing: border-box; }
+    .q-item.active { border: 2px solid #fff; background: rgba(255,255,255,0.1); }
+    .q-top { display: flex; align-items: center; gap: 0.6rem; }
+    .num { background: #fff; color: #000; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 700; }
+    .q-top h4 { margin: 0; flex: 1; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pill { font-size: 0.72rem; color: rgba(255,255,255,0.75); background: rgba(255,255,255,0.09); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+    .opts { display: flex; gap: 0.35rem; margin-top: 0.45rem; overflow: hidden; white-space: nowrap; }
+    .opt { font-size: 0.74rem; color: rgba(255,255,255,0.8); background: rgba(255,255,255,0.07); padding: 2px 6px; border-radius: 4px; }
+    .more { font-size: 0.74rem; color: rgba(255,255,255,0.5); }
   `]
 })
 export class NavbarComponent implements OnInit, OnDestroy {
+  @ViewChild('viewport') viewport?: ElementRef<HTMLElement>;
   selectedFormDetails: FormDetails | null = null;
-  loadingFormId: string | null = null;
-  private subscriptions: Subscription[] = [];
+  currentQuestionIndex = 0;
+  visibleQuestions: { idx: number; q: QuestionData; opts: OptionData[] }[] = [];
+  totalHeight = 0;
+  offsetY = 0;
 
-  constructor(private formPreviewService: FormPreviewService) {}
+  private optionsByOrder = new Map<number, OptionData[]>();
+  private scrollTop = 0;
+  private rafId: number | null = null;
+  private sub?: Subscription;
+
+  constructor(private preview: FormPreviewService, private cdr: ChangeDetectorRef) {}
 
   ngOnInit(): void {
-    this.subscriptions.push(
-      this.formPreviewService.selectedFormDetails$.subscribe(details => {
-        this.selectedFormDetails = details;
-        this.currentQuestionIndex = 0;
-      })
-    );
-
-    this.subscriptions.push(
-      this.formPreviewService.loadingFormId$.subscribe(id => {
-        this.loadingFormId = id;
-      })
-    );
+    this.sub = this.preview.selectedFormDetails$.subscribe(details => {
+      this.selectedFormDetails = details;
+      this.currentQuestionIndex = 0;
+      this.scrollTop = 0;
+      this.optionsByOrder.clear();
+      if (details) {
+        // O(O) single pass instead of O(Q * (Q + O)) per CD tick
+        for (const opt of details.options) {
+          let list = this.optionsByOrder.get(opt.order);
+          if (!list) { list = []; this.optionsByOrder.set(opt.order, list); }
+          list.push(opt);
+        }
+      }
+      this.updateWindow();
+      this.cdr.markForCheck();
+    });
   }
 
   ngOnDestroy(): void {
-    this.subscriptions.forEach(sub => sub.unsubscribe());
+    this.sub?.unsubscribe();
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.rafId);
+  }
+
+  onScroll(e: Event): void {
+    this.scrollTop = (e.target as HTMLElement).scrollTop;
+    if (this.rafId !== null) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null;
+      this.updateWindow();
+      this.cdr.markForCheck();
+    });
+  }
+
+  private updateWindow(): void {
+    const qs = this.selectedFormDetails?.questions ?? [];
+    this.totalHeight = qs.length * ROW_H;
+    if (!qs.length) { this.visibleQuestions = []; this.offsetY = 0; return; }
+    const start = Math.max(0, Math.floor(this.scrollTop / ROW_H) - OVERSCAN);
+    const end = Math.min(qs.length, start + Math.ceil(VIEW_H / ROW_H) + OVERSCAN * 2);
+    this.offsetY = start * ROW_H;
+    const out: { idx: number; q: QuestionData; opts: OptionData[] }[] = [];
+    for (let i = start; i < end; i++) {
+      out.push({ idx: i, q: qs[i], opts: this.optionsByOrder.get(qs[i].order) ?? [] });
+    }
+    this.visibleQuestions = out;
   }
 
   @HostListener('document:keydown', ['$event'])
-  handleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && this.selectedFormDetails) {
-      event.preventDefault();
-      this.closePreview();
-    }
-    // Ctrl+Shift+J or Cmd+Shift+J (down)
-    if (
-      this.selectedFormDetails &&
-      event.shiftKey && (event.ctrlKey || event.metaKey) && (event.key === 'j' || event.key === 'J')
-    ) {
-      event.preventDefault();
-      this.navigateQuestion(1);
-    }
-    // Ctrl+Shift+K or Cmd+Shift+K (up)
-    if (
-      this.selectedFormDetails &&
-      event.shiftKey && (event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')
-    ) {
-      event.preventDefault();
-      this.navigateQuestion(-1);
+  handleKeydown(e: KeyboardEvent): void {
+    if (!this.selectedFormDetails) return;
+    if (e.key === 'Escape') { e.preventDefault(); this.closePreview(); return; }
+    if (e.shiftKey && (e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J' || e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      const total = this.selectedFormDetails.questions.length;
+      if (!total) return;
+      const dir = (e.key === 'j' || e.key === 'J') ? 1 : -1;
+      this.currentQuestionIndex = Math.max(0, Math.min(total - 1, this.currentQuestionIndex + dir));
+      const targetTop = Math.max(0, this.currentQuestionIndex * ROW_H - VIEW_H / 2);
+      this.scrollTop = targetTop;
+      if (this.viewport) this.viewport.nativeElement.scrollTop = targetTop;
+      this.updateWindow();
+      this.cdr.markForCheck();
     }
   }
 
-  public currentQuestionIndex: number = 0;
-
-  private navigateQuestion(direction: 1 | -1): void {
-    if (!this.selectedFormDetails || !this.selectedFormDetails.questions.length) return;
-    const total = this.selectedFormDetails.questions.length;
-    this.currentQuestionIndex = Math.max(0, Math.min(total - 1, this.currentQuestionIndex + direction));
-    const question = this.selectedFormDetails.questions[this.currentQuestionIndex];
-    if (question) {
-      // Optionally scroll to the question in the DOM
-      setTimeout(() => {
-        const el = document.querySelector('.question-item[data-question-index="' + this.currentQuestionIndex + '"]');
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 0);
-    }
-  }
-
-  closePreview(): void {
-    this.formPreviewService.closePreview();
-  }
-
-  getQuestionOptions(questionId: string): OptionData[] {
-    if (!this.selectedFormDetails) return [];
-
-    const question = this.selectedFormDetails.questions.find(q => q.id === questionId);
-    if (!question) return [];
-
-    return this.selectedFormDetails.options.filter(option =>
-      option.order === question.order
-    );
-  }
+  closePreview(): void { this.preview.closePreview(); }
+  trackQ(_i: number, item: { idx: number; q: QuestionData }): string | number { return item.q.id || item.idx; }
+  trackO(_i: number, o: OptionData): string | number { return o.id || o.option_id; }
 }

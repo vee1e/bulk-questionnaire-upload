@@ -8,210 +8,128 @@ from database import forms_collection, options_collection, questions_collection
 logger = logging.getLogger(__name__)
 
 
+def _to_public(doc: Dict[str, Any], *, is_form: bool = False) -> Dict[str, Any]:
+    oid = doc.pop("_id")
+    if is_form:
+        if not doc.get("version"):
+            doc["version"] = "1.0.0"
+        if not doc.get("created_at"):
+            try:
+                doc["created_at"] = oid.generation_time.isoformat()
+            except Exception:
+                pass
+    doc["id"] = str(oid)
+    return doc
+
+
+def _stamp(docs: List[Dict[str, Any]], form_id: str) -> None:
+    for d in docs:
+        d["form_id"] = form_id
+        d["_id"] = ObjectId()
+
+
 class DatabaseService:
     async def save_form(self, form_data: Dict[str, Any]) -> str:
-        """Save form metadata to database."""
-        try:
-            form_data.pop("id", None)
-            form_data["_id"] = ObjectId()
-            result = await forms_collection.insert_one(form_data)
-            logger.info(f"Form saved with ID: {result.inserted_id}")
-            return str(result.inserted_id)
-        except Exception as e:
-            logger.error(f"Error saving form: {e}")
-            raise e
+        form_data.pop("id", None)
+        form_data["_id"] = ObjectId()
+        return str((await forms_collection.insert_one(form_data)).inserted_id)
 
     async def save_questions(self, questions: List[Dict[str, Any]], form_id: str) -> List[str]:
-        """Save questions to database."""
-        try:
-            if not questions:
-                return []
-            for question in questions:
-                question["form_id"] = form_id
-                question["_id"] = ObjectId()
-            result = await questions_collection.insert_many(questions, ordered=False)
-            logger.info(f"Saved {len(questions)} questions for form {form_id}")
-            return [str(oid) for oid in result.inserted_ids]
-        except Exception as e:
-            logger.error(f"Error saving questions: {e}")
-            raise e
+        if not questions:
+            return []
+        _stamp(questions, form_id)
+        return [str(i) for i in (await questions_collection.insert_many(questions, ordered=False)).inserted_ids]
 
     async def save_options(self, options: List[Dict[str, Any]], form_id: str) -> List[str]:
-        """Save answer options to database."""
-        try:
-            if not options:
-                return []
-            for option in options:
-                option["form_id"] = form_id
-                option["_id"] = ObjectId()
-            result = await options_collection.insert_many(options, ordered=False)
-            logger.info(f"Saved {len(options)} options for form {form_id}")
-            return [str(oid) for oid in result.inserted_ids]
-        except Exception as e:
-            logger.error(f"Error saving options: {e}")
-            raise e
+        if not options:
+            return []
+        _stamp(options, form_id)
+        return [str(i) for i in (await options_collection.insert_many(options, ordered=False)).inserted_ids]
 
     async def save_form_bundle(
-        self,
-        form_data: Dict[str, Any],
-        questions: List[Dict[str, Any]],
-        options: List[Dict[str, Any]],
+        self, form_data: Dict[str, Any], questions: List[Dict[str, Any]], options: List[Dict[str, Any]]
     ) -> Tuple[str, List[str], List[str]]:
-        """Insert form, questions, and options concurrently in a single RTT."""
         form_data.pop("id", None)
-        form_oid = ObjectId()
-        form_data["_id"] = form_oid
-        form_id = str(form_oid)
-
-        for q in questions:
-            q["form_id"] = form_id
-            q["_id"] = ObjectId()
-        for o in options:
-            o["form_id"] = form_id
-            o["_id"] = ObjectId()
-
+        oid = ObjectId()
+        form_data["_id"] = oid
+        form_id = str(oid)
+        _stamp(questions, form_id)
+        _stamp(options, form_id)
         tasks = [forms_collection.insert_one(form_data)]
         if questions:
             tasks.append(questions_collection.insert_many(questions, ordered=False))
         if options:
             tasks.append(options_collection.insert_many(options, ordered=False))
-
         try:
-            results = await asyncio.gather(*tasks)
-        except Exception as e:
-            logger.error(f"Error saving form bundle {form_id}: {e}")
-            try:
-                await self.delete_form(form_id)
-            except Exception:
-                pass
-            raise e
-
+            res = await asyncio.gather(*tasks)
+        except Exception:
+            await self.delete_form(form_id)
+            raise
         idx = 1
-        question_ids: List[str] = []
-        option_ids: List[str] = []
+        q_ids = [str(i) for i in res[idx].inserted_ids] if questions else []
         if questions:
-            question_ids = [str(oid) for oid in results[idx].inserted_ids]
             idx += 1
-        if options:
-            option_ids = [str(oid) for oid in results[idx].inserted_ids]
-
-        return form_id, question_ids, option_ids
+        o_ids = [str(i) for i in res[idx].inserted_ids] if options else []
+        return form_id, q_ids, o_ids
 
     async def get_form_by_id(self, form_id: str) -> Optional[Dict[str, Any]]:
-        """Get form by ID."""
         try:
-            form = await forms_collection.find_one({"_id": ObjectId(form_id)})
-            if form:
-                if "version" not in form or form["version"] in (None, ""):
-                    form["version"] = "1.0.0"
-                if "created_at" not in form or form["created_at"] in (None, ""):
-                    try:
-                        form["created_at"] = form["_id"].generation_time.isoformat()
-                    except Exception:
-                        pass
-                form["id"] = str(form["_id"])
-                del form["_id"]
-            return form
+            doc = await forms_collection.find_one({"_id": ObjectId(form_id)})
+            return _to_public(doc, is_form=True) if doc else None
         except Exception as e:
-            logger.error(f"Error getting form: {e}")
+            logger.error("Error getting form: %s", e)
             return None
 
     async def get_questions_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
-        """Get all questions for a form."""
         try:
-            questions = await questions_collection.find({"form_id": form_id}).to_list(length=None)
-            for question in questions:
-                question["id"] = str(question["_id"])
-                del question["_id"]
-            return questions
+            return [_to_public(d) for d in await questions_collection.find({"form_id": form_id}).to_list(length=None)]
         except Exception as e:
-            logger.error(f"Error getting questions: {e}")
+            logger.error("Error getting questions: %s", e)
             return []
 
     async def get_options_by_form_id(self, form_id: str) -> List[Dict[str, Any]]:
-        """Get all options for a form."""
         try:
-            options = await options_collection.find({"form_id": form_id}).to_list(length=None)
-            for option in options:
-                option["id"] = str(option["_id"])
-                del option["_id"]
-            return options
+            return [_to_public(d) for d in await options_collection.find({"form_id": form_id}).to_list(length=None)]
         except Exception as e:
-            logger.error(f"Error getting options: {e}")
+            logger.error("Error getting options: %s", e)
             return []
 
     async def get_all_forms(self) -> List[Dict[str, Any]]:
-        """Get all forms, sorted by created_at descending."""
         try:
-            forms = await forms_collection.find().sort("created_at", -1).to_list(length=10000)
-            for form in forms:
-                if "version" not in form or form["version"] in (None, ""):
-                    form["version"] = "1.0.0"
-                if "created_at" not in form or form["created_at"] in (None, ""):
-                    try:
-                        form["created_at"] = form["_id"].generation_time.isoformat()
-                    except Exception:
-                        pass
-                form["id"] = str(form["_id"])
-                del form["_id"]
-            return forms
+            docs = await forms_collection.find().sort("created_at", -1).to_list(length=10000)
+            return [_to_public(d, is_form=True) for d in docs]
         except Exception as e:
-            logger.error(f"Error getting all forms: {e}")
+            logger.error("Error getting forms: %s", e)
             return []
 
     async def delete_form_with_counts(self, form_id: str) -> Tuple[bool, int, int]:
-        """Delete form and related questions/options in a single parallel RTT."""
         try:
-            form_result, questions_result, options_result = await asyncio.gather(
+            fr, qr, or_ = await asyncio.gather(
                 forms_collection.delete_one({"_id": ObjectId(form_id)}),
                 questions_collection.delete_many({"form_id": form_id}),
                 options_collection.delete_many({"form_id": form_id}),
             )
-            logger.info(
-                f"Deleted form {form_id} with {questions_result.deleted_count} questions and {options_result.deleted_count} options"
-            )
-            return (
-                form_result.deleted_count > 0,
-                questions_result.deleted_count,
-                options_result.deleted_count,
-            )
+            return fr.deleted_count > 0, qr.deleted_count, or_.deleted_count
         except Exception as e:
-            logger.error(f"Error deleting form: {e}")
+            logger.error("Error deleting form: %s", e)
             return False, 0, 0
 
     async def delete_form(self, form_id: str) -> bool:
-        """Delete form and all related data."""
-        deleted, _, _ = await self.delete_form_with_counts(form_id)
-        return deleted
+        return (await self.delete_form_with_counts(form_id))[0]
 
     async def delete_all_forms(self) -> dict:
-        """Delete all forms and all related data concurrently."""
         try:
-            forms_result, questions_result, options_result = await asyncio.gather(
+            fr, qr, or_ = await asyncio.gather(
                 forms_collection.delete_many({}),
                 questions_collection.delete_many({}),
                 options_collection.delete_many({}),
             )
-            logger.info(
-                f"Deleted all forms ({forms_result.deleted_count}), questions ({questions_result.deleted_count}), and options ({options_result.deleted_count})"
-            )
-            return {
-                "forms": forms_result.deleted_count,
-                "questions": questions_result.deleted_count,
-                "options": options_result.deleted_count,
-            }
+            return {"forms": fr.deleted_count, "questions": qr.deleted_count, "options": or_.deleted_count}
         except Exception as e:
-            logger.error(f"Error deleting all forms: {e}")
+            logger.error("Error deleting all forms: %s", e)
             return {}
 
-    async def update_form(
-        self,
-        form_id: str,
-        form_data: Dict[str, Any],
-        questions: List[Dict[str, Any]],
-        options: List[Dict[str, Any]],
-    ) -> bool:
-        """Update form metadata, questions, and options by form_id in 2 parallel RTTs."""
+    async def update_form(self, form_id: str, form_data: Dict[str, Any], questions: List[Dict[str, Any]], options: List[Dict[str, Any]]) -> bool:
         try:
             form_data.pop("id", None)
             await asyncio.gather(
@@ -219,52 +137,19 @@ class DatabaseService:
                 questions_collection.delete_many({"form_id": form_id}),
                 options_collection.delete_many({"form_id": form_id}),
             )
-            await asyncio.gather(
-                self.save_questions(questions, form_id),
-                self.save_options(options, form_id),
-            )
-            logger.info(f"Updated form {form_id} with new metadata, questions, and options")
+            await asyncio.gather(self.save_questions(questions, form_id), self.save_options(options, form_id))
             return True
         except Exception as e:
-            logger.error(f"Error updating form: {e}")
+            logger.error("Error updating form: %s", e)
             return False
 
     async def update_form_and_return(
-        self,
-        form_id: str,
-        form_data: Dict[str, Any],
-        questions: List[Dict[str, Any]],
-        options: List[Dict[str, Any]],
+        self, form_id: str, form_data: Dict[str, Any], questions: List[Dict[str, Any]], options: List[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
-        """Update form in 2 parallel RTTs and return response payload without re-querying."""
-        ok = await self.update_form(form_id, form_data, questions, options)
-        if not ok:
+        if not await self.update_form(form_id, form_data, questions, options):
             return None
-
-        form_out = dict(form_data)
-        form_out["id"] = form_id
+        form_out = {**form_data, "id": form_id}
         form_out.pop("_id", None)
-
-        q_out = []
-        for q in questions:
-            d = dict(q)
-            oid = d.pop("_id", None)
-            if oid is not None:
-                d["id"] = str(oid)
-            q_out.append(d)
-
-        o_out = []
-        for o in options:
-            d = dict(o)
-            oid = d.pop("_id", None)
-            if oid is not None:
-                d["id"] = str(oid)
-            o_out.append(d)
-
-        return {
-            "form": form_out,
-            "questions": q_out,
-            "options": o_out,
-            "questions_count": len(q_out),
-            "options_count": len(o_out),
-        }
+        q_out = [{**{k: v for k, v in q.items() if k != "_id"}, **({"id": str(q["_id"])} if "_id" in q else {})} for q in questions]
+        o_out = [{**{k: v for k, v in o.items() if k != "_id"}, **({"id": str(o["_id"])} if "_id" in o else {})} for o in options]
+        return {"form": form_out, "questions": q_out, "options": o_out, "questions_count": len(q_out), "options_count": len(o_out)}

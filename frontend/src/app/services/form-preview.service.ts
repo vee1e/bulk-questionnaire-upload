@@ -2,38 +2,26 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
 import { FormDetails } from './form.service';
 
-@Injectable({
-    providedIn: 'root'
-})
+@Injectable({ providedIn: 'root' })
 export class FormPreviewService {
-    private selectedFormDetailsSubject = new BehaviorSubject<FormDetails | null>(null);
-    private loadingFormIdSubject = new BehaviorSubject<string | null>(null);
-    private currentPreviewedFormIdSubject = new BehaviorSubject<string | null>(null);
+  private selectedSubject = new BehaviorSubject<FormDetails | null>(null);
+  private loadingSubject = new BehaviorSubject<string | null>(null);
+  private currentIdSubject = new BehaviorSubject<string | null>(null);
 
-    selectedFormDetails$ = this.selectedFormDetailsSubject.asObservable();
-    loadingFormId$ = this.loadingFormIdSubject.asObservable();
-    currentPreviewedFormId$ = this.currentPreviewedFormIdSubject.asObservable();
+  selectedFormDetails$ = this.selectedSubject.asObservable();
+  loadingFormId$ = this.loadingSubject.asObservable();
+  currentPreviewedFormId$ = this.currentIdSubject.asObservable();
 
-    setSelectedFormDetails(formDetails: FormDetails | null): void {
-        this.selectedFormDetailsSubject.next(formDetails);
-        if (formDetails) {
-            this.currentPreviewedFormIdSubject.next(formDetails.form.id);
-        } else {
-            this.currentPreviewedFormIdSubject.next(null);
-        }
-    }
+  setSelectedFormDetails(details: FormDetails | null): void {
+    this.selectedSubject.next(details);
+    this.currentIdSubject.next(details ? details.form.id : null);
+  }
 
-    setLoadingFormId(formId: string | null): void {
-        this.loadingFormIdSubject.next(formId);
-    }
+  setLoadingFormId(formId: string | null): void { this.loadingSubject.next(formId); }
 
-    closePreview(): void {
-        this.selectedFormDetailsSubject.next(null);
-        this.loadingFormIdSubject.next(null);
-        this.currentPreviewedFormIdSubject.next(null);
-    }
-
-    getCurrentPreviewedFormId(): string | null {
-        return this.currentPreviewedFormIdSubject.value;
-    }
+  closePreview(): void {
+    this.selectedSubject.next(null);
+    this.loadingSubject.next(null);
+    this.currentIdSubject.next(null);
+  }
 }
