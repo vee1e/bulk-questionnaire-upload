@@ -22,18 +22,18 @@ Benchmarks are measured automatically on every push to `main` against the live V
 
 <!-- PERF_TABLE_START -->
 
-*Last measured: 2026-12-11 20:01 UTC against the live Render deployment.*
+*Last measured: 2026-12-11 20:17 UTC against the live Render deployment.*
 
 | Metric Type | Recent Performance |
 |-------------|-------------------|
-| **File Validation** | 1338–1418ms (1.338–1.418s) |
-| **Form Parsing** | 1605–1941ms (1.605–1.941s) |
-| **Form Upload** | 1648–1648ms (1.648–1.648s) |
-| **Question Processing** | 3.980ms per item |
-| **Option Processing** | 2.295ms per item |
-| **Batch Processing** | 1648–1648ms (1.648–1.648s) |
-| **Delete Operations** | 872–872ms (0.872–0.872s) |
-| **Cold Start Time** | 834ms |
+| **File Validation** | 1164–1346ms (1.165–1.346s) |
+| **Form Parsing** | 1247–1520ms (1.247–1.520s) |
+| **Form Upload** | 1524–1524ms (1.524–1.524s) |
+| **Question Processing** | 3.681ms per item |
+| **Option Processing** | 2.122ms per item |
+| **Batch Processing** | 1524–1524ms (1.524–1.524s) |
+| **Delete Operations** | 761–761ms (0.761–0.761s) |
+| **Cold Start Time** | 656ms |
 
 <!-- PERF_TABLE_END -->
 
