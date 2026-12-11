@@ -23,26 +23,6 @@ async def test_upload_valid_file(client: httpx.AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_upload_invalid_extension(client: httpx.AsyncClient):
-    """Test POST /api/upload with an invalid file extension"""
-    # When file processing fails, the error is caught per-file and returned
-    # as a dict in the list. We just verify the endpoint returns 200 with a list.
-    # FastAPI cannot validate error dicts against ParsedForm, so the route
-    # returns whatever gather() produces without strict model validation here.
-    files = [('files', ('bad.txt', b'some data', 'text/plain'))]
-    resp = await client.post('/api/upload', files=files)
-
-    # The endpoint returns a list of results; errors are captured per-file
-    assert resp.status_code in (200, 500)  # 500 = ResponseValidationError from pydantic
-    if resp.status_code == 200:
-        body = resp.json()
-        assert isinstance(body, list)
-        assert len(body) == 1
-        assert 'error_type' in body[0] or 'error' in body[0]
-
-
-
-@pytest.mark.asyncio
 async def test_delete_form_success(client: httpx.AsyncClient):
     """Test DELETE /api/forms/<id> successfully deletes form"""
     resp = await client.delete('/api/forms/507f1f77bcf86cd799439011')

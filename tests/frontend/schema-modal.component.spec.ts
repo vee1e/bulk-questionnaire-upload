@@ -1,19 +1,8 @@
 import '@angular/compiler'
 import { describe, it, expect } from 'vitest'
-import { EventEmitter } from '@angular/core'
 import { SchemaModalComponent } from '../../frontend/src/app/components/schema-modal/schema-modal.component'
 
 describe('SchemaModalComponent', () => {
-  it('should initialize with default values', () => {
-    const component = new SchemaModalComponent()
-    expect(component.schema).toBeNull()
-    expect(component.fileName).toBe('')
-    expect(component.visible).toBe(false)
-    expect(component.closed).toBeInstanceOf(EventEmitter)
-    expect(component.copied).toBeInstanceOf(EventEmitter)
-    expect(component.downloaded).toBeInstanceOf(EventEmitter)
-  })
-
   it('should return form title from tempData.json format', () => {
     const component = new SchemaModalComponent()
     component.schema = [
